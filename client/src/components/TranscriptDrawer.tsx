@@ -19,9 +19,9 @@ interface TranscriptDrawerProps {
 }
 
 const SUGGESTED_PROMPTS = [
-  'Tell me about your Voice AI work at AWS.',
-  'How did you co-found Deloitte’s HCLS GenAI practice?',
-  'What are NeuralFlow and NxtMove Now?',
+  'What are you building for Neon Christmas right now?',
+  'Tell me about your Enterprise AI GTM role at Google Cloud in SoCal.',
+  'How did your past roles at AWS and Deloitte shape your AI work?',
 ];
 
 export function TranscriptDrawer({
