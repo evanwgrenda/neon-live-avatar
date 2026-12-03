@@ -1,10 +1,21 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WavFormatInfo } from '../../shared/protocol.js';
+import { isReplicatedVoiceIdentifier } from './config.js';
 import { describeWavMismatch, parseWavHeader } from './wavUtils.js';
 
 export const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_VOICE_BYTES = 15 * 1024 * 1024; // 15 MB
+export const ENROLLED_VOICE_FILENAME = 'replicated-voice.json';
+
+export interface EnrolledVoiceRecord {
+  voiceId: string;
+  enrolledAt: string;
+  expireTime?: string | null;
+  sampleSha256: string;
+  consentSha256: string;
+}
 
 export type DetectedImageFormat = {
   ext: 'jpg' | 'png' | 'webp';
@@ -141,6 +152,8 @@ export class MediaStore {
   private readonly defaultVoiceConsentPath: string;
   private avatarVersion = Date.now();
   private cachedConsentSignature: { key: string; signature: string } | null = null;
+  private voiceEnrollmentError: string | null = null;
+  private readonly fileShaCache = new Map<string, { fingerprint: string; sha256: string }>();
 
   constructor(options: {
     uploadsDir: string;
@@ -153,6 +166,21 @@ export class MediaStore {
     this.defaultVoiceSamplePath = options.defaultVoiceSamplePath ?? '';
     this.defaultVoiceConsentPath = options.defaultVoiceConsentPath ?? '';
     fs.mkdirSync(this.uploadsDir, { recursive: true });
+  }
+
+  private getEnrolledVoiceFilePath(): string {
+    return path.join(this.uploadsDir, ENROLLED_VOICE_FILENAME);
+  }
+
+  private computeFileSha256(filePath: string): string {
+    const fingerprint = this.fileFingerprint(filePath);
+    const cached = this.fileShaCache.get(filePath);
+    if (cached && cached.fingerprint === fingerprint) {
+      return cached.sha256;
+    }
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    this.fileShaCache.set(filePath, { fingerprint, sha256 });
+    return sha256;
   }
 
   private findUploadedFile(prefix: 'avatar' | 'voice' | 'consent'): string | null {
@@ -300,12 +328,14 @@ export class MediaStore {
     const filename = `voice.${format.ext}`;
     const targetPath = path.join(this.uploadsDir, filename);
     fs.writeFileSync(targetPath, buffer);
+    this.clearEnrolledVoiceRecord();
 
     return { filename, format, wavInfo };
   }
 
   resetVoiceSample(): void {
     this.removeUploadedFiles('voice');
+    this.clearEnrolledVoiceRecord();
   }
 
   getActiveConsentClip(): ActiveConsentClipInfo | null {
@@ -370,6 +400,7 @@ export class MediaStore {
     const targetPath = path.join(this.uploadsDir, filename);
     fs.writeFileSync(targetPath, buffer);
     this.clearCachedConsentSignature();
+    this.clearEnrolledVoiceRecord();
 
     return { filename, wavInfo };
   }
@@ -377,6 +408,85 @@ export class MediaStore {
   resetConsentClip(): void {
     this.removeUploadedFiles('consent');
     this.clearCachedConsentSignature();
+    this.clearEnrolledVoiceRecord();
+  }
+
+  getEnrolledVoiceRecord(): EnrolledVoiceRecord | null {
+    const filePath = this.getEnrolledVoiceFilePath();
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<EnrolledVoiceRecord>;
+      if (
+        !parsed ||
+        typeof parsed.voiceId !== 'string' ||
+        !isReplicatedVoiceIdentifier(parsed.voiceId) ||
+        typeof parsed.enrolledAt !== 'string' ||
+        typeof parsed.sampleSha256 !== 'string' ||
+        typeof parsed.consentSha256 !== 'string'
+      ) {
+        return null;
+      }
+
+      // If local audio clips exist, verify SHA-256 hashes match so stale enrollments are never reused.
+      const sample = this.getActiveVoiceSample();
+      const consent = this.getActiveConsentClip();
+      if (sample && consent) {
+        const currentSampleSha = this.computeFileSha256(sample.filePath);
+        const currentConsentSha = this.computeFileSha256(consent.filePath);
+        if (
+          currentSampleSha !== parsed.sampleSha256 ||
+          currentConsentSha !== parsed.consentSha256
+        ) {
+          return null;
+        }
+      }
+
+      return {
+        voiceId: parsed.voiceId.trim(),
+        enrolledAt: parsed.enrolledAt,
+        expireTime: typeof parsed.expireTime === 'string' ? parsed.expireTime : null,
+        sampleSha256: parsed.sampleSha256,
+        consentSha256: parsed.consentSha256,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  getEnrolledVoiceId(): string | null {
+    return this.getEnrolledVoiceRecord()?.voiceId ?? null;
+  }
+
+  saveEnrolledVoiceRecord(record: EnrolledVoiceRecord): void {
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    const filePath = this.getEnrolledVoiceFilePath();
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(record, null, 2) + '\n', { mode: 0o600 });
+    fs.chmodSync(tmpPath, 0o600);
+    fs.renameSync(tmpPath, filePath);
+    fs.chmodSync(filePath, 0o600);
+    this.voiceEnrollmentError = null;
+  }
+
+  clearEnrolledVoiceRecord(): void {
+    const filePath = this.getEnrolledVoiceFilePath();
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Ignore unlink race
+    }
+    this.voiceEnrollmentError = null;
+  }
+
+  getVoiceEnrollmentError(): string | null {
+    return this.voiceEnrollmentError;
+  }
+
+  setVoiceEnrollmentError(message: string | null): void {
+    this.voiceEnrollmentError = message ? message.trim() || null : null;
   }
 
   getCachedConsentSignature(): string | null {

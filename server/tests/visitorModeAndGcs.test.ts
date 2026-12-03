@@ -139,8 +139,9 @@ describe('Private GCS Asset Loader & Standalone Knowledge Snapshot', () => {
     expect(fs.existsSync(FALLBACK_KNOWLEDGE_SNAPSHOT_PATH)).toBe(true);
     const parsed = loadKnowledgeBase(FALLBACK_KNOWLEDGE_SNAPSHOT_PATH);
     expect(parsed.name).toBe('Evan Grenda');
-    expect(parsed.role).toContain('Google Cloud');
-    expect(parsed.tagline).toContain('Neon Christmas');
+    expect(parsed.role).toMatch(/Google/i);
+    expect(parsed.bioSummary).toContain('Gemini');
+    expect(parsed.venturesAndCommunity.some((v) => v.name.includes('Neon Christmas'))).toBe(true);
     expect(parsed.factCount).toBeGreaterThan(100);
     expect(parsed.links.some((l) => l.url.startsWith('tel:'))).toBe(false);
     const raw = fs.readFileSync(FALLBACK_KNOWLEDGE_SNAPSHOT_PATH, 'utf8');
@@ -185,6 +186,7 @@ describe('Locked Public Visitor Mode (uploads 403, Anam lock + rate limit, WS lo
       ANAM_TOKEN_RATE_LIMIT_PER_MIN: '2',
       AVATAR_ENGINE: 'anam',
       GEMINI_API_KEY: 'test-key-visitor-mode',
+      GEMINI_REPLICATED_VOICE_ID: 'voice_evan_prod_verified',
       ANAM_API_KEY: 'test-anam-key',
       ANAM_AVATAR_ID: 'evan-locked-avatar-id',
       GCP_SECRET_MANAGER_ENABLED: 'false',
@@ -200,14 +202,15 @@ describe('Locked Public Visitor Mode (uploads 403, Anam lock + rate limit, WS lo
     const { port } = await server.start(0, '127.0.0.1');
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    // 1. /api/health & /api/persona expose publicVisitorMode: true
+    // 1. /api/health & /api/persona expose publicVisitorMode: true & verified replicatedVoiceId
     const health = (await (await fetch(`${baseUrl}/api/health`)).json()) as HealthResponse;
     const persona = (await (await fetch(`${baseUrl}/api/persona`)).json()) as PersonaResponse;
     expect(health.publicVisitorMode).toBe(true);
     expect(persona.publicVisitorMode).toBe(true);
     expect(persona.voiceReplicationReady).toBe(true);
+    expect(persona.replicatedVoiceId).toBe('voice_evan_prod_verified');
 
-    // 2. All upload/delete mutations return 403 VISITOR_MODE_LOCKED
+    // 2. All upload/delete/enroll mutations return 403 VISITOR_MODE_LOCKED
     for (const [method, endpoint] of [
       ['POST', '/api/upload/avatar'],
       ['DELETE', '/api/upload/avatar'],
@@ -215,6 +218,7 @@ describe('Locked Public Visitor Mode (uploads 403, Anam lock + rate limit, WS lo
       ['DELETE', '/api/upload/voice'],
       ['POST', '/api/upload/consent'],
       ['DELETE', '/api/upload/consent'],
+      ['POST', '/api/voice/enroll'],
     ] as const) {
       const res = await fetch(`${baseUrl}${endpoint}`, {
         method,
@@ -271,10 +275,14 @@ describe('Locked Public Visitor Mode (uploads 403, Anam lock + rate limit, WS lo
       type: 'session.ready',
       avatarEngine: 'anam',
       voiceMode: 'voice-sample',
+      voiceId: 'voice_evan_prod_verified',
     });
+    expect(capturedConnects[0]?.config.speechConfig?.voiceConfig?.voice).toBe(
+      'voice_evan_prod_verified'
+    );
     expect(
-      capturedConnects[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig?.voiceSampleAudio
-    ).toBeTruthy();
+      capturedConnects[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
+    ).toBeUndefined();
 
     // 5. Second concurrent WS session exceeds MAX_CONCURRENT_SESSIONS=1 -> MAX_SESSIONS_REACHED
     const ws2 = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);

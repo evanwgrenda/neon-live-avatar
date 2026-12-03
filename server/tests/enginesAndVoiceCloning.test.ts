@@ -4,14 +4,16 @@ import path from 'node:path';
 import type { LiveCallbacks, LiveServerMessage } from '@google/genai';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import type {
-  AnamSessionTokenResponse,
-  ApiErrorResponse,
-  ConsentResetResponse,
-  ConsentUploadResponse,
-  HealthResponse,
-  ServerMessage,
-  VoiceUploadResponse,
+import {
+  GOOGLE_VOICE_CONSENT_PHRASE,
+  type AnamSessionTokenResponse,
+  type ApiErrorResponse,
+  type ConsentResetResponse,
+  type ConsentUploadResponse,
+  type HealthResponse,
+  type ServerMessage,
+  type VoiceEnrollResponse,
+  type VoiceUploadResponse,
 } from '../../shared/protocol.js';
 import { createAvatarServer, type AvatarServerInstance } from '../src/app.js';
 import {
@@ -23,8 +25,14 @@ import type {
   LiveSessionConnectRequest,
   LiveSessionFactory,
 } from '../src/geminiLiveBridge.js';
-import { MediaStore } from '../src/mediaStore.js';
+import { ENROLLED_VOICE_FILENAME, MediaStore } from '../src/mediaStore.js';
 import { detectMp4MimeWithCodecs } from '../src/mp4CodecInspector.js';
+import {
+  enrollReplicatedVoice,
+  sha256Buffer,
+  trimWavToMaxSeconds,
+  type EnrollReplicatedVoiceFn,
+} from '../src/voiceEnrollment.js';
 import { resolveVoiceConfig } from '../src/voiceResolver.js';
 import { describeWavMismatch, parseWavHeader } from '../src/wavUtils.js';
 
@@ -123,18 +131,104 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
     expect(describeWavMismatch(badParsed, 'Consent')).toContain('channels=2');
   });
 
-  it('supports POST/DELETE /api/upload/consent, enforces 24kHz mono WAV, and arms ReplicatedVoiceConfig + consentSignature caching', async () => {
+  it('enrolls replicated voices via POST /v1beta/voices, trims oversized WAVs, and redacts API keys on error', async () => {
+    expect(GOOGLE_VOICE_CONSENT_PHRASE).toBe(
+      'I am the owner of this voice and I consent to Google using this voice to create a synthetic voice model.'
+    );
+
+    // 1. trimWavToMaxSeconds trims 30s -> 25s cleanly while preserving 24kHz 16-bit mono header
+    const longWav = makeWavBuffer({ durationSec: 30 });
+    const trimmed = trimWavToMaxSeconds(longWav, 25);
+    const trimmedInfo = parseWavHeader(trimmed);
+    expect(trimmedInfo).toMatchObject({
+      sampleRate: 24000,
+      channels: 1,
+      bitsPerSample: 16,
+      durationSec: 25,
+      isGeminiVoiceCloneCompatible: true,
+    });
+
+    const dir = makeTempDir();
+    const samplePath = path.join(dir, 'voice.wav');
+    const consentPath = path.join(dir, 'consent.wav');
+    fs.writeFileSync(samplePath, makeWavBuffer({ durationSec: 1.0 }));
+    fs.writeFileSync(consentPath, makeWavBuffer({ durationSec: 1.0 }));
+
+    // 2. Success path sends x-goog-api-key header (never in URL) and store=true type=replicated
+    let capturedUrl = '';
+    let capturedKeyHeader = '';
+    let capturedBody: Record<string, unknown> | null = null;
+    const okFetch: typeof fetch = async (input, init) => {
+      capturedUrl = String(input);
+      const headers = new Headers(init?.headers);
+      capturedKeyHeader = headers.get('x-goog-api-key') ?? '';
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          id: 'voice_evan_live_999',
+          type: 'replicated',
+          expire_time: '2027-12-03T00:00:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const okResult = await enrollReplicatedVoice({
+      apiKey: 'secret-test-key-xyz',
+      sampleWavPath: samplePath,
+      consentWavPath: consentPath,
+      displayName: 'Evan Grenda Cloned Voice',
+      fetchFn: okFetch,
+    });
+    expect(okResult.ok).toBe(true);
+    if (okResult.ok) {
+      expect(okResult.voiceId).toBe('voice_evan_live_999');
+      expect(okResult.sampleSha256).toBe(sha256Buffer(fs.readFileSync(samplePath)));
+    }
+    expect(capturedUrl).toBe('https://generativelanguage.googleapis.com/v1beta/voices');
+    expect(capturedUrl).not.toContain('secret-test-key-xyz');
+    expect(capturedKeyHeader).toBe('secret-test-key-xyz');
+    expect(capturedBody).toMatchObject({
+      store: true,
+      voice: {
+        type: 'replicated',
+        display_name: 'Evan Grenda Cloned Voice',
+      },
+    });
+
+    // 3. Error path surfaces verbatim consent mismatch and redacts API key
+    const failFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'FINISH_REASON_INPUT_VR_TAKEDOWN',
+            message: 'The recorded phrase did not match (key=secret-test-key-xyz).',
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    const failResult = await enrollReplicatedVoice({
+      apiKey: 'secret-test-key-xyz',
+      sampleWavPath: samplePath,
+      consentWavPath: consentPath,
+      fetchFn: failFetch,
+    });
+    expect(failResult.ok).toBe(false);
+    if (!failResult.ok) {
+      expect(failResult.errorCode).toBe('FINISH_REASON_INPUT_VR_TAKEDOWN');
+      expect(failResult.errorMessage).toContain('did not match');
+      expect(failResult.errorMessage).not.toContain('secret-test-key-xyz');
+    }
+  });
+
+  it('auto-enrolls via POST /api/upload/consent + /api/voice/enroll, persists 0600 JSON, and eliminates 200Hz female fallback', async () => {
     const uploadsDir = makeTempDir();
     const capturedRequests: LiveSessionConnectRequest[] = [];
 
     const testSessionFactory: LiveSessionFactory = async (req) => {
       capturedRequests.push(req);
       queueMicrotask(() => {
-        req.callbacks.onmessage({
-          setupComplete: {
-            voiceConsentSignature: { signature: 'sig_verified_evan_v1' },
-          },
-        } as LiveServerMessage);
+        req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage);
       });
       return {
         sendRealtimeInput: () => {},
@@ -143,12 +237,35 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
       };
     };
 
+    let enrollShouldSucceed = false;
+    const mockEnrollFn: EnrollReplicatedVoiceFn = async ({ sampleWavPath, consentWavPath }) => {
+      if (!enrollShouldSucceed) {
+        return {
+          ok: false,
+          errorCode: 'FINISH_REASON_INPUT_VR_TAKEDOWN',
+          errorMessage: 'The recorded phrase did not match the text on screen.',
+        };
+      }
+      return {
+        ok: true,
+        voiceId: 'voice_evan_verified_01',
+        enrolledAt: new Date().toISOString(),
+        expireTime: '2027-12-03T00:00:00Z',
+        sampleSha256: sha256Buffer(fs.readFileSync(sampleWavPath)),
+        consentSha256: sha256Buffer(fs.readFileSync(consentWavPath)),
+      };
+    };
+
     const config = loadConfig({
       GEMINI_API_KEY: 'test-key-voice-clone',
       GCP_SECRET_MANAGER_ENABLED: 'false',
       UPLOADS_DIR: uploadsDir,
     });
-    const server = createAvatarServer({ config, sessionFactory: testSessionFactory });
+    const server = createAvatarServer({
+      config,
+      sessionFactory: testSessionFactory,
+      enrollVoiceFn: mockEnrollFn,
+    });
     servers.push(server);
     const { port } = await server.start(0, '127.0.0.1');
     const baseUrl = `http://127.0.0.1:${port}`;
@@ -172,23 +289,26 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
     expect(voiceUp.status).toBe(200);
     const voiceJson = (await voiceUp.json()) as VoiceUploadResponse;
     expect(voiceJson.wavInfo?.isGeminiVoiceCloneCompatible).toBe(true);
-    expect(voiceJson.voiceReplicationReady).toBe(false); // consent still missing
+    expect(voiceJson.voiceReplicationReady).toBe(false);
+    expect(voiceJson.replicatedVoiceId).toBeNull();
     expect(voiceJson.voiceMode).toBe('preset-voice');
 
-    // 3. Upload valid 24kHz mono verbal consent WAV -> arms voice replication!
-    const consentUp = await fetch(`${baseUrl}/api/upload/consent`, {
+    // 3. Upload consent clip when Gemini Voices rejects phrase -> clip preserved, Charon fallback (NEVER inline replicatedVoiceConfig!)
+    const consentFailRes = await fetch(`${baseUrl}/api/upload/consent`, {
       method: 'POST',
       headers: { 'Content-Type': 'audio/wav' },
       body: new Uint8Array(makeWavBuffer({ durationSec: 1.5 })),
     });
-    expect(consentUp.status).toBe(200);
-    const consentJson = (await consentUp.json()) as ConsentUploadResponse;
-    expect(consentJson.ok).toBe(true);
-    expect(consentJson.hasConsentClip).toBe(true);
-    expect(consentJson.voiceReplicationReady).toBe(true);
-    expect(consentJson.voiceMode).toBe('voice-sample');
+    expect(consentFailRes.status).toBe(200);
+    const consentFailJson = (await consentFailRes.json()) as ConsentUploadResponse;
+    expect(consentFailJson.ok).toBe(true);
+    expect(consentFailJson.hasConsentClip).toBe(true);
+    expect(consentFailJson.voiceReplicationReady).toBe(false);
+    expect(consentFailJson.replicatedVoiceId).toBeNull();
+    expect(consentFailJson.voiceEnrollmentError).toContain('did not match');
+    expect(consentFailJson.voiceMode).toBe('preset-voice');
 
-    // 4. First WS session sends consentAudio and caches returned voiceConsentSignature
+    // WS session MUST send Charon (explicit prebuiltVoiceConfig), NEVER inline replicatedVoiceConfig!
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);
     sockets.push(ws);
     await new Promise<void>((resolve) => ws.once('open', () => resolve()));
@@ -208,35 +328,56 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
         ws.on('message', onMsg);
       });
 
-    const ready1Promise = waitReady();
+    const readyFallbackPromise = waitReady();
     ws.send(JSON.stringify({ type: 'session.start' }));
-    const ready1 = await ready1Promise;
-    expect(ready1.voiceMode).toBe('voice-sample');
-    expect(ready1.voiceConsentVerified).toBe(true);
+    const readyFallback = await readyFallbackPromise;
+    expect(readyFallback.voiceMode).toBe('preset-voice');
+    expect(readyFallback.voiceId).toBe('Charon');
     expect(
-      capturedRequests[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig?.consentAudio
-    ).toBeTruthy();
-
-    // 5. Second WS session reuses cached voiceConsentSignature instead of raw consentAudio!
-    const ready2Promise = waitReady();
-    ws.send(JSON.stringify({ type: 'session.start' }));
-    const ready2 = await ready2Promise;
-    expect(ready2.voiceMode).toBe('voice-sample');
+      capturedRequests[0]?.config.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName
+    ).toBe('Charon');
     expect(
-      capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
-        ?.voiceConsentSignature?.signature
-    ).toBe('sig_verified_evan_v1');
-    expect(
-      capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig?.consentAudio
+      capturedRequests[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
     ).toBeUndefined();
 
-    // 6. DELETE /api/upload/consent clears consent clip and disarms voice replication
+    // 4. Retry verification via POST /api/voice/enroll -> mints & persists voice_... ID with 0600 perms
+    enrollShouldSucceed = true;
+    const enrollRes = await fetch(`${baseUrl}/api/voice/enroll`, { method: 'POST' });
+    expect(enrollRes.status).toBe(200);
+    const enrollJson = (await enrollRes.json()) as VoiceEnrollResponse;
+    expect(enrollJson.ok).toBe(true);
+    expect(enrollJson.voiceReplicationReady).toBe(true);
+    expect(enrollJson.replicatedVoiceId).toBe('voice_evan_verified_01');
+    expect(enrollJson.voiceEnrollmentError).toBeNull();
+    expect(enrollJson.voiceMode).toBe('voice-sample');
+
+    const persistedPath = path.join(uploadsDir, ENROLLED_VOICE_FILENAME);
+    expect(fs.existsSync(persistedPath)).toBe(true);
+    expect(fs.statSync(persistedPath).mode & 0o777).toBe(0o600);
+
+    // 5. Next WS session sends verified voiceConfig.voice = 'voice_evan_verified_01'
+    const readyVerifiedPromise = waitReady();
+    ws.send(JSON.stringify({ type: 'session.start' }));
+    const readyVerified = await readyVerifiedPromise;
+    expect(readyVerified.voiceMode).toBe('voice-sample');
+    expect(readyVerified.voiceId).toBe('voice_evan_verified_01');
+    expect(readyVerified.voiceConsentVerified).toBe(true);
+    expect(capturedRequests[1]?.config.speechConfig?.voiceConfig?.voice).toBe(
+      'voice_evan_verified_01'
+    );
+    expect(
+      capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
+    ).toBeUndefined();
+
+    // 6. DELETE /api/upload/consent clears replicated-voice.json and disarms voice replication
     const delConsent = await fetch(`${baseUrl}/api/upload/consent`, { method: 'DELETE' });
     expect(delConsent.status).toBe(200);
     const delJson = (await delConsent.json()) as ConsentResetResponse;
     expect(delJson.hasConsentClip).toBe(false);
     expect(delJson.voiceReplicationReady).toBe(false);
+    expect(delJson.replicatedVoiceId).toBeNull();
     expect(delJson.voiceMode).toBe('preset-voice');
+    expect(fs.existsSync(persistedPath)).toBe(false);
   });
 
   it('falls back cleanly to preset voice for Vertex AI google-live-avatar sessions', () => {
@@ -245,7 +386,11 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
     store.saveVoiceSample(makeWavBuffer({ durationSec: 1.0 }));
     store.saveConsentClip(makeWavBuffer({ durationSec: 1.0 }));
 
-    const cfg = loadConfig({ UPLOADS_DIR: dir, GOOGLE_LIVE_AVATAR_USE_VERTEX: 'true' });
+    const cfg = loadConfig({
+      UPLOADS_DIR: dir,
+      GOOGLE_LIVE_AVATAR_USE_VERTEX: 'true',
+      GEMINI_REPLICATED_VOICE_ID: 'voice_evan_verified_01',
+    });
     const resolved = resolveVoiceConfig(cfg, store, { avatarEngine: 'google-live-avatar' });
     expect(resolved.voiceMode).toBe('preset-voice');
     expect(resolved.speechConfig.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Charon');

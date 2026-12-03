@@ -103,8 +103,8 @@ describe('REST API endpoints & media uploads', () => {
     expect(personaRes.status).toBe(200);
     const persona = (await personaRes.json()) as PersonaResponse;
     expect(persona.name).toBe('Evan Grenda');
-    expect(persona.role).toContain('Google Cloud');
-    expect(persona.tagline).toContain('Neon Christmas');
+    expect(persona.role).toMatch(/Google/i);
+    expect(persona.bioSummary).toContain('Gemini');
     expect(persona.factCount).toBeGreaterThan(40);
     expect(persona.metrics.length).toBeGreaterThanOrEqual(4);
     expect(persona.availableVoices.length).toBeGreaterThanOrEqual(5);
@@ -195,7 +195,7 @@ describe('REST API endpoints & media uploads', () => {
     expect(delJson.voiceMode).toBe('preset-voice');
   });
 
-  it('wires real Gemini 4 Live ReplicatedVoiceConfig when WAV sample + consent WAV or voice_ ID are provided', () => {
+  it('prevents unverified inline replicatedVoiceConfig female fallback and activates only verified voice_ IDs', () => {
     const dir = makeTempDir();
     const consentPath = path.join(dir, 'consent.wav');
     fs.writeFileSync(consentPath, makeValidWavBuffer());
@@ -207,29 +207,30 @@ describe('REST API endpoints & media uploads', () => {
     });
     mediaStore.saveVoiceSample(makeValidWavBuffer());
 
-    const configWithConsent = loadConfig({
+    // Even when both 24kHz WAV clips exist, unverified inline replicatedVoiceConfig MUST NOT be sent
+    // (gemini-4-live silently ignores it and falls back to its ~200 Hz female default voice!).
+    const configUnverified = loadConfig({
       UPLOADS_DIR: path.join(dir, 'uploads'),
       VOICE_CONSENT_PATH: consentPath,
     });
-    const inlineReplicated = resolveVoiceConfig(configWithConsent, mediaStore);
-    expect(inlineReplicated.voiceMode).toBe('voice-sample');
-    expect(inlineReplicated.speechConfig.voiceConfig?.replicatedVoiceConfig?.mimeType).toBe(
-      'audio/wav'
-    );
-    expect(
-      inlineReplicated.speechConfig.voiceConfig?.replicatedVoiceConfig?.voiceSampleAudio
-    ).toBeTruthy();
-    expect(
-      inlineReplicated.speechConfig.voiceConfig?.replicatedVoiceConfig?.consentAudio
-    ).toBeTruthy();
+    const unverified = resolveVoiceConfig(configUnverified, mediaStore);
+    expect(unverified.voiceMode).toBe('preset-voice');
+    expect(unverified.voiceReplicationReady).toBe(false);
+    expect(unverified.replicatedVoiceId).toBeNull();
+    expect(unverified.speechConfig.voiceConfig?.replicatedVoiceConfig).toBeUndefined();
+    expect(unverified.speechConfig.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Charon');
 
+    // Verified voice_... ID via GEMINI_REPLICATED_VOICE_ID activates voiceConfig.voice cleanly
     const configWithId = loadConfig({
       UPLOADS_DIR: path.join(dir, 'uploads'),
       GEMINI_REPLICATED_VOICE_ID: 'voice_evan_verified_123',
     });
     const idReplicated = resolveVoiceConfig(configWithId, mediaStore);
     expect(idReplicated.voiceMode).toBe('voice-sample');
+    expect(idReplicated.voiceReplicationReady).toBe(true);
+    expect(idReplicated.replicatedVoiceId).toBe('voice_evan_verified_123');
     expect(idReplicated.voiceId).toBe('voice_evan_verified_123');
     expect(idReplicated.speechConfig.voiceConfig?.voice).toBe('voice_evan_verified_123');
+    expect(idReplicated.speechConfig.voiceConfig?.replicatedVoiceConfig).toBeUndefined();
   });
 });

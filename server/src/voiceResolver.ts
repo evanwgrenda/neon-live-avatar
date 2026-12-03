@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import type { SpeechConfig } from '@google/genai';
 import type { AvatarEngine, VoiceMode, WavFormatInfo } from '../../shared/protocol.js';
 import { isReplicatedVoiceIdentifier, type ServerConfig } from './config.js';
@@ -16,6 +15,8 @@ export interface ResolvedVoiceSelection {
   consentClipFilename: string | null;
   consentClipWav: WavFormatInfo | null;
   voiceReplicationReady: boolean;
+  replicatedVoiceId: string | null;
+  voiceEnrollmentError: string | null;
   usedCachedConsentSignature: boolean;
   speechConfig: SpeechConfig;
 }
@@ -23,15 +24,15 @@ export interface ResolvedVoiceSelection {
 /**
  * Resolves the active Gemini Live voice configuration transparently without mocking.
  *
- * Supported real paths:
- * 1. Verified Tier-3 Gemini replicated voice ID (`voice_...` / `voicekey_...`)
- *    via `GEMINI_REPLICATED_VOICE_ID` or requested `voiceId`.
- * 2. Inline 24kHz 16-bit LE mono WAV reference clip (`server/uploads/voice.wav` or `VOICE_SAMPLE_PATH`)
- *    + matching 24kHz 16-bit LE mono WAV verbal consent clip (`server/uploads/consent.wav` or
- *    `VOICE_CONSENT_PATH`) wired directly into `@google/genai`'s `VoiceConfig.replicatedVoiceConfig`
- *    (automatically reusing cached `voiceConsentSignature` when available).
- * 3. Native Gemini Live preset voice (`Charon`, `Puck`, `Orus`, `Fenrir`, `Kore`, `Aoede`, `Zephyr`)
- *    via `VoiceConfig.prebuiltVoiceConfig`.
+ * IMPORTANT: `gemini-4-live` silently ignores inline `replicatedVoiceConfig` and falls
+ * back to its ~200 Hz default female voice. To prevent that silent fallback forever,
+ * this resolver ONLY activates replicated voice mode when a verified `voice_...` /
+ * `voicekey_...` identifier exists (enrolled via `POST /v1beta/voices` or provided in
+ * `GEMINI_REPLICATED_VOICE_ID`), passed via `speechConfig.voiceConfig.voice`.
+ *
+ * Whenever no verified replicated voice ID exists yet, it ALWAYS sends an explicit
+ * `prebuiltVoiceConfig` (defaulting to `Charon`, 139.5 Hz male baritone) so the Live
+ * session NEVER falls back to an unset/default female voice.
  */
 export function resolveVoiceConfig(
   config: ServerConfig,
@@ -58,24 +59,24 @@ export function resolveVoiceConfig(
   const isVertexAvatarSession =
     override?.avatarEngine === 'google-live-avatar' && config.googleLiveAvatarUseVertex;
 
-  const explicitReplicatedId = isReplicatedVoiceIdentifier(requestedVoiceId)
+  const enrolledVoiceId = mediaStore.getEnrolledVoiceId();
+  const enrollmentError = mediaStore.getVoiceEnrollmentError();
+
+  const verifiedReplicatedId = isReplicatedVoiceIdentifier(requestedVoiceId)
     ? requestedVoiceId
     : config.geminiReplicatedVoiceId && isReplicatedVoiceIdentifier(config.geminiReplicatedVoiceId)
       ? config.geminiReplicatedVoiceId
-      : '';
+      : enrolledVoiceId ?? '';
 
-  const inlinePairReady = Boolean(
-    sample?.wavInfo?.isGeminiVoiceCloneCompatible &&
-      consent?.wavInfo?.isGeminiVoiceCloneCompatible
-  );
-  const voiceReplicationReady = Boolean(explicitReplicatedId || inlinePairReady);
+  const voiceReplicationReady = Boolean(verifiedReplicatedId);
 
-  // Path 1: Verified Gemini Tier-3 replicated voice identifier
-  if (allowVoiceSample && explicitReplicatedId) {
+  // Path 1: Verified Gemini Voices API replicated voice ID (`voice_...` / `voicekey_...`)
+  if (allowVoiceSample && verifiedReplicatedId && !isVertexAvatarSession) {
     return {
-      voiceId: explicitReplicatedId,
+      voiceId: verifiedReplicatedId,
       voiceMode: 'voice-sample',
-      voiceModeNote: 'Using verified Gemini Live replicated voice profile ID.',
+      voiceModeNote:
+        'Verified Gemini Voices cloned voice active (`POST /v1beta/voices` consent-verified ID).',
       hasVoiceSample,
       voiceSampleFilename,
       voiceSampleWav,
@@ -83,90 +84,46 @@ export function resolveVoiceConfig(
       consentClipFilename,
       consentClipWav,
       voiceReplicationReady: true,
-      usedCachedConsentSignature: false,
+      replicatedVoiceId: verifiedReplicatedId,
+      voiceEnrollmentError: null,
+      usedCachedConsentSignature: true,
       speechConfig: {
         voiceConfig: {
-          voice: explicitReplicatedId,
+          voice: verifiedReplicatedId,
         },
       },
     };
   }
 
-  // Path 2: Inline Gemini 4 Live ReplicatedVoiceConfig (24kHz 16-bit LE mono WAV sample + consent)
-  if (allowVoiceSample && inlinePairReady && sample && consent && !isVertexAvatarSession) {
-    const sampleBuf = fs.readFileSync(sample.filePath);
-    const cachedSig = mediaStore.getCachedConsentSignature();
-
-    if (cachedSig) {
-      return {
-        voiceId: `replicated:${sample.filename}`,
-        voiceMode: 'voice-sample',
-        voiceModeNote:
-          'Native Gemini 4 Live voice replication active (24kHz WAV sample + cached consent signature).',
-        hasVoiceSample: true,
-        voiceSampleFilename,
-        voiceSampleWav,
-        hasConsentClip: true,
-        consentClipFilename,
-        consentClipWav,
-        voiceReplicationReady: true,
-        usedCachedConsentSignature: true,
-        speechConfig: {
-          voiceConfig: {
-            replicatedVoiceConfig: {
-              mimeType: 'audio/wav',
-              voiceSampleAudio: sampleBuf.toString('base64'),
-              voiceConsentSignature: { signature: cachedSig },
-            },
-          },
-        },
-      };
-    }
-
-    const consentBuf = fs.readFileSync(consent.filePath);
-    return {
-      voiceId: `replicated:${sample.filename}`,
-      voiceMode: 'voice-sample',
-      voiceModeNote:
-        'Native Gemini 4 Live voice replication armed (24kHz 16-bit mono WAV voice sample + verbal consent clip).',
-      hasVoiceSample: true,
-      voiceSampleFilename,
-      voiceSampleWav,
-      hasConsentClip: true,
-      consentClipFilename,
-      consentClipWav,
-      voiceReplicationReady: true,
-      usedCachedConsentSignature: false,
-      speechConfig: {
-        voiceConfig: {
-          replicatedVoiceConfig: {
-            mimeType: 'audio/wav',
-            voiceSampleAudio: sampleBuf.toString('base64'),
-            consentAudio: consentBuf.toString('base64'),
-          },
-        },
-      },
-    };
-  }
-
-  // Path 3: Native Gemini Live preset voice with transparent explanation
+  // Path 2: Explicit native Gemini Live preset voice (NEVER unset — prevents 200 Hz female fallback)
   const presetVoiceId = isReplicatedVoiceIdentifier(requestedVoiceId)
     ? config.geminiVoiceId
     : requestedVoiceId;
 
+  const inlinePairCompatible = Boolean(
+    sample?.wavInfo?.isGeminiVoiceCloneCompatible &&
+      consent?.wavInfo?.isGeminiVoiceCloneCompatible
+  );
+
   let voiceModeNote = `Using native Gemini 4 Live voice "${presetVoiceId}".`;
 
-  if (isVertexAvatarSession && inlinePairReady) {
-    voiceModeNote = `Google Cloud Vertex AI Live Avatars do not support inline consentAudio — using native Gemini voice "${presetVoiceId}" for this engine.`;
+  if (isVertexAvatarSession && verifiedReplicatedId) {
+    voiceModeNote = `Google Cloud Vertex AI Live Avatars do not accept Gemini Developer API voice IDs — using native Gemini voice "${presetVoiceId}" for this engine.`;
+  } else if (!allowVoiceSample && verifiedReplicatedId) {
+    voiceModeNote = `Cloned voice "${verifiedReplicatedId}" is verified and ready — using native Gemini voice "${presetVoiceId}" while cloned voice is toggled off.`;
+  } else if (enrollmentError) {
+    voiceModeNote = `Voice verification failed (${enrollmentError}) — using native Gemini 4 Live voice "${presetVoiceId}" until consent is verified.`;
   } else if (hasVoiceSample && !sample?.wavInfo?.isGeminiVoiceCloneCompatible) {
     voiceModeNote = `Reference clip "${voiceSampleFilename}" saved, but ${describeWavMismatch(
       sample?.wavInfo ?? null,
       'voice sample'
     )} Using native Gemini voice "${presetVoiceId}".`;
+  } else if (inlinePairCompatible) {
+    voiceModeNote = `Voice sample and consent clip uploaded — verify consent with Gemini Voices API to activate cloned voice. Using "${presetVoiceId}" meanwhile.`;
   } else if (hasVoiceSample && !hasConsentClip) {
-    voiceModeNote = `Voice sample "${voiceSampleFilename}" (24kHz mono WAV) saved! Record or upload the matching 24kHz WAV verbal consent clip to arm native voice replication — using "${presetVoiceId}" meanwhile.`;
+    voiceModeNote = `Voice sample "${voiceSampleFilename}" (24kHz mono WAV) saved! Record the Gemini API consent phrase to verify and mint your cloned voice ID — using "${presetVoiceId}" meanwhile.`;
   } else if (!hasVoiceSample && hasConsentClip) {
-    voiceModeNote = `Verbal consent clip "${consentClipFilename}" saved! Record or upload a 10–30s 24kHz mono WAV voice sample to arm native voice replication — using "${presetVoiceId}" meanwhile.`;
+    voiceModeNote = `Verbal consent clip "${consentClipFilename}" saved! Record or upload a 10–30s 24kHz mono WAV voice sample to enroll your cloned voice — using "${presetVoiceId}" meanwhile.`;
   }
 
   return {
@@ -180,6 +137,8 @@ export function resolveVoiceConfig(
     consentClipFilename,
     consentClipWav,
     voiceReplicationReady,
+    replicatedVoiceId: verifiedReplicatedId || null,
+    voiceEnrollmentError: verifiedReplicatedId ? null : enrollmentError,
     usedCachedConsentSignature: false,
     speechConfig: {
       voiceConfig: {

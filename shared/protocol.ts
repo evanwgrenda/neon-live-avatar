@@ -18,10 +18,10 @@ export const VOICE_CLONE_BITS_PER_SAMPLE = 16;
 
 /**
  * Official verbatim English verbal consent statement required by Google's
- * Gemini Live API ReplicatedVoiceConfig verification pipeline.
+ * Gemini API Voices (`POST /v1beta/voices`) replication verification pipeline.
  */
 export const GOOGLE_VOICE_CONSENT_PHRASE =
-  'I am the owner of this voice and have consented to the creation of a synthetic model of my voice through the use of Google Cloud.';
+  'I am the owner of this voice and I consent to Google using this voice to create a synthetic voice model.';
 
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -129,6 +129,8 @@ export interface HealthResponse {
   hasConsentClip: boolean;
   consentClipFilename?: string | null;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
   consentPhrase: string;
   thinkingLevel: ThinkingLevel;
   knowledgeSource: string;
@@ -160,6 +162,8 @@ export interface PersonaResponse {
   consentClipFilename?: string | null;
   consentClipWav?: WavFormatInfo | null;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
   consentPhrase: string;
   availableVoices: VoiceOption[];
   thinkingLevel: ThinkingLevel;
@@ -184,6 +188,8 @@ export interface VoiceUploadResponse {
   wavInfo?: WavFormatInfo | null;
   hasConsentClip: boolean;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
 }
@@ -193,6 +199,8 @@ export interface VoiceResetResponse {
   hasVoiceSample: false;
   hasConsentClip: boolean;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
   voiceId: string;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
@@ -204,6 +212,8 @@ export interface ConsentUploadResponse {
   filename: string;
   wavInfo: WavFormatInfo;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
 }
@@ -212,6 +222,18 @@ export interface ConsentResetResponse {
   ok: true;
   hasConsentClip: false;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
+  voiceEnrollmentError?: string | null;
+  voiceId: string;
+  voiceMode: VoiceMode;
+  voiceModeNote?: string;
+}
+
+export interface VoiceEnrollResponse {
+  ok: boolean;
+  voiceReplicationReady: boolean;
+  replicatedVoiceId: string | null;
+  voiceEnrollmentError: string | null;
   voiceId: string;
   voiceMode: VoiceMode;
   voiceModeNote?: string;

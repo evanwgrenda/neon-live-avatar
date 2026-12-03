@@ -19,6 +19,7 @@ import {
   type PersonaResponse,
   type ServerMessage,
   type SessionStartConfig,
+  type VoiceEnrollResponse,
   type VoiceResetResponse,
   type VoiceUploadResponse,
 } from '../../shared/protocol.js';
@@ -56,6 +57,10 @@ import {
   type ApiKeySource,
   type SecretFetcher,
 } from './secretManager.js';
+import {
+  enrollReplicatedVoice,
+  type EnrollReplicatedVoiceFn,
+} from './voiceEnrollment.js';
 import { resolveVoiceConfig } from './voiceResolver.js';
 
 export interface CreateAvatarServerOptions {
@@ -67,6 +72,7 @@ export interface CreateAvatarServerOptions {
   anamFetchFn?: FetchLike;
   gcsFetchFn?: FetchLike;
   gcsTokenProvider?: AccessTokenProvider;
+  enrollVoiceFn?: EnrollReplicatedVoiceFn;
 }
 
 export interface AvatarServerInstance {
@@ -283,6 +289,86 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     next();
   };
 
+  const enrollVoiceFn = options.enrollVoiceFn ?? enrollReplicatedVoice;
+
+  const attemptVoiceEnrollment = async (): Promise<{
+    attempted: boolean;
+    ok: boolean;
+    replicatedVoiceId: string | null;
+    voiceEnrollmentError: string | null;
+  }> => {
+    const sample = mediaStore.getActiveVoiceSample();
+    const consent = mediaStore.getActiveConsentClip();
+    if (
+      !sample?.wavInfo?.isGeminiVoiceCloneCompatible ||
+      !consent?.wavInfo?.isGeminiVoiceCloneCompatible
+    ) {
+      return {
+        attempted: false,
+        ok: false,
+        replicatedVoiceId: mediaStore.getEnrolledVoiceId(),
+        voiceEnrollmentError: null,
+      };
+    }
+
+    if (!config.geminiApiKey) {
+      await hydrateGeminiApiKey(config, {
+        cache: secretCache,
+        fetcher: options.secretFetcher,
+      });
+    }
+
+    if (!config.geminiApiKey) {
+      const msg = 'GEMINI_API_KEY is not configured — cannot verify consent with Gemini Voices API.';
+      mediaStore.setVoiceEnrollmentError(msg);
+      return {
+        attempted: true,
+        ok: false,
+        replicatedVoiceId: null,
+        voiceEnrollmentError: msg,
+      };
+    }
+
+    let personaName = 'Neon Live Avatar';
+    try {
+      personaName = knowledgeStore.get().name;
+    } catch {
+      // Fallback display name
+    }
+
+    const result = await enrollVoiceFn({
+      apiKey: config.geminiApiKey,
+      sampleWavPath: sample.filePath,
+      consentWavPath: consent.filePath,
+      displayName: `${personaName} Cloned Voice`,
+      apiVersion: config.geminiApiVersion,
+    });
+
+    if (result.ok) {
+      mediaStore.saveEnrolledVoiceRecord({
+        voiceId: result.voiceId,
+        enrolledAt: result.enrolledAt,
+        expireTime: result.expireTime,
+        sampleSha256: result.sampleSha256,
+        consentSha256: result.consentSha256,
+      });
+      return {
+        attempted: true,
+        ok: true,
+        replicatedVoiceId: result.voiceId,
+        voiceEnrollmentError: null,
+      };
+    }
+
+    mediaStore.setVoiceEnrollmentError(result.errorMessage);
+    return {
+      attempted: true,
+      ok: false,
+      replicatedVoiceId: null,
+      voiceEnrollmentError: result.errorMessage,
+    };
+  };
+
   /* ------------------------------------------------------------------------ */
   /* REST Endpoints                                                           */
   /* ------------------------------------------------------------------------ */
@@ -315,6 +401,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       hasConsentClip: voice.hasConsentClip,
       consentClipFilename: voice.consentClipFilename,
       voiceReplicationReady: voice.voiceReplicationReady,
+      replicatedVoiceId: voice.replicatedVoiceId,
+      voiceEnrollmentError: voice.voiceEnrollmentError,
       consentPhrase: GOOGLE_VOICE_CONSENT_PHRASE,
       thinkingLevel: config.thinkingLevel,
       knowledgeSource,
@@ -356,6 +444,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         consentClipFilename: voice.consentClipFilename,
         consentClipWav: voice.consentClipWav,
         voiceReplicationReady: voice.voiceReplicationReady,
+        replicatedVoiceId: voice.replicatedVoiceId,
+        voiceEnrollmentError: voice.voiceEnrollmentError,
         consentPhrase: GOOGLE_VOICE_CONSENT_PHRASE,
         availableVoices: AVAILABLE_VOICES,
         thinkingLevel: config.thinkingLevel,
@@ -490,7 +580,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     '/api/upload/voice',
     rejectInVisitorMode,
     createUploadMiddleware(MAX_VOICE_BYTES),
-    (req, res) => {
+    async (req, res) => {
     const buffer = extractUploadedBuffer(req);
     if (!buffer) {
       sendApiError(
@@ -504,6 +594,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
     try {
       const saved = mediaStore.saveVoiceSample(buffer);
+      if (saved.wavInfo?.isGeminiVoiceCloneCompatible && mediaStore.getActiveConsentClip()) {
+        await attemptVoiceEnrollment();
+      }
       const voice = resolveVoiceConfig(config, mediaStore);
       const payload: VoiceUploadResponse = {
         ok: true,
@@ -512,6 +605,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         wavInfo: saved.wavInfo,
         hasConsentClip: voice.hasConsentClip,
         voiceReplicationReady: voice.voiceReplicationReady,
+        replicatedVoiceId: voice.replicatedVoiceId,
+        voiceEnrollmentError: voice.voiceEnrollmentError,
         voiceMode: voice.voiceMode,
         voiceModeNote: voice.voiceModeNote,
       };
@@ -539,6 +634,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       hasVoiceSample: false,
       hasConsentClip: voice.hasConsentClip,
       voiceReplicationReady: voice.voiceReplicationReady,
+      replicatedVoiceId: voice.replicatedVoiceId,
+      voiceEnrollmentError: voice.voiceEnrollmentError,
       voiceId: voice.voiceId,
       voiceMode: voice.voiceMode,
       voiceModeNote: voice.voiceModeNote,
@@ -550,7 +647,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     '/api/upload/consent',
     rejectInVisitorMode,
     createUploadMiddleware(MAX_VOICE_BYTES),
-    (req, res) => {
+    async (req, res) => {
     const buffer = extractUploadedBuffer(req);
     if (!buffer) {
       sendApiError(
@@ -564,6 +661,10 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
     try {
       const saved = mediaStore.saveConsentClip(buffer);
+      const activeSample = mediaStore.getActiveVoiceSample();
+      if (activeSample?.wavInfo?.isGeminiVoiceCloneCompatible) {
+        await attemptVoiceEnrollment();
+      }
       const voice = resolveVoiceConfig(config, mediaStore);
       const payload: ConsentUploadResponse = {
         ok: true,
@@ -571,6 +672,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         filename: saved.filename,
         wavInfo: saved.wavInfo,
         voiceReplicationReady: voice.voiceReplicationReady,
+        replicatedVoiceId: voice.replicatedVoiceId,
+        voiceEnrollmentError: voice.voiceEnrollmentError,
         voiceMode: voice.voiceMode,
         voiceModeNote: voice.voiceModeNote,
       };
@@ -597,6 +700,35 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       ok: true,
       hasConsentClip: false,
       voiceReplicationReady: voice.voiceReplicationReady,
+      replicatedVoiceId: voice.replicatedVoiceId,
+      voiceEnrollmentError: voice.voiceEnrollmentError,
+      voiceId: voice.voiceId,
+      voiceMode: voice.voiceMode,
+      voiceModeNote: voice.voiceModeNote,
+    };
+    res.json(payload);
+  });
+
+  app.post('/api/voice/enroll', rejectInVisitorMode, async (_req, res) => {
+    const sample = mediaStore.getActiveVoiceSample();
+    const consent = mediaStore.getActiveConsentClip();
+    if (!sample?.wavInfo?.isGeminiVoiceCloneCompatible || !consent?.wavInfo?.isGeminiVoiceCloneCompatible) {
+      sendApiError(
+        res,
+        400,
+        'MISSING_VOICE_CLIPS',
+        'Both a 24kHz 16-bit mono WAV voice sample and verbal consent clip are required before verifying with Gemini Voices API.'
+      );
+      return;
+    }
+
+    const enrollment = await attemptVoiceEnrollment();
+    const voice = resolveVoiceConfig(config, mediaStore);
+    const payload: VoiceEnrollResponse = {
+      ok: enrollment.ok,
+      voiceReplicationReady: voice.voiceReplicationReady,
+      replicatedVoiceId: voice.replicatedVoiceId,
+      voiceEnrollmentError: voice.voiceEnrollmentError,
       voiceId: voice.voiceId,
       voiceMode: voice.voiceMode,
       voiceModeNote: voice.voiceModeNote,
