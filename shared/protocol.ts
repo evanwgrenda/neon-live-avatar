@@ -116,6 +116,7 @@ export interface EngineCapabilitiesMap {
 
 export interface HealthResponse {
   ok: boolean;
+  publicVisitorMode: boolean;
   geminiConfigured: boolean;
   model: string;
   avatarEngine: AvatarEngine;
@@ -135,6 +136,7 @@ export interface HealthResponse {
 }
 
 export interface PersonaResponse {
+  publicVisitorMode: boolean;
   name: string;
   role: string;
   location: string;

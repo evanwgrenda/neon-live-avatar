@@ -101,7 +101,19 @@ npm run dev
 | `VOICE_CONSENT_PATH` | *(empty)* | Optional local 24 kHz 16-bit signed LE mono WAV verbal consent recording paired with `VOICE_SAMPLE_PATH` |
 | `VAD_SILENCE_DURATION_MS` | `500` | Server-side VAD silence duration before end-of-speech |
 | `VAD_PREFIX_PADDING_MS` | `40` | Server-side VAD prefix padding before speech onset |
-| `PORT` | `3001` | Backend HTTP + WebSocket port |
+| `PUBLIC_VISITOR_MODE` | `false` | Set `true` on Cloud Run to lock uploads (`403`), lock Anam avatar & Evan's cloned voice, and enable per-IP rate limiting + concurrency caps |
+| `MAX_CONCURRENT_SESSIONS` | `10` | Maximum concurrent live WebSocket avatar sessions |
+| `ANAM_TOKEN_RATE_LIMIT_PER_MIN` | `12` | Per-IP sliding-window Anam token mint limit in public visitor mode |
+| `VOICE_SAMPLE_GCS_URI` | *(empty)* | Private `gs://` URI hydrated on startup to `server/uploads/voice.wav` (`0600`) |
+| `VOICE_CONSENT_GCS_URI` | *(empty)* | Private `gs://` URI hydrated on startup to `server/uploads/consent.wav` (`0600`) |
+| `AVATAR_IMAGE_GCS_URI` | *(empty)* | Private `gs://` URI hydrated on startup to `server/uploads/avatar.jpg` (`0600`) |
+| `PORT` | `3001` | Backend HTTP + WebSocket port (`8080` in Cloud Run Docker) |
+
+### Production Deployment (Cloud Run `us-west1` + `avatar.grenda.ai`)
+
+- Multi-stage `Dockerfile` builds both `client/dist` and `server/dist` cleanly into a `node:22-slim` runtime serving static assets + `/api/*` + `/ws/live` on port `8080`.
+- Private voice/consent/portrait assets are NEVER baked into the Docker image (excluded by `.dockerignore`) — they are hydrated securely at container startup from a private GCS bucket (`public-access-prevention=enforced`) using the Cloud Run Metadata Server OAuth token, while `GEMINI_API_KEY` and `ANAM_API_KEY` are mounted via GCP Secret Manager.
+- Deploy with: `npm run deploy`
 
 ### Pluggable Avatar Engines (`Local WebGL` · `Anam.ai` · `Google Live`)
 

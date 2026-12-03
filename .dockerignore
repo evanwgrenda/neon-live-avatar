@@ -1,0 +1,25 @@
+# Secrets & local environment (NEVER bake into container image)
+.env
+.env.*
+!.env.example
+server/.env
+client/.env
+
+# Runtime private user uploads (hydrated securely from private GCS on Cloud Run)
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Dependencies & build artifacts (rebuilt cleanly inside Docker)
+node_modules/
+server/node_modules/
+client/node_modules/
+server/dist/
+client/dist/
+*.tsbuildinfo
+
+# VCS, docs, logs, and OS noise
+.git/
+.gitignore
+*.log
+.DS_Store
+coverage/

@@ -14,6 +14,7 @@
     "lint": "npm --prefix server run lint && npm --prefix client run lint",
     "test": "npm --prefix server test && npm --prefix client test",
     "test:live": "npm --prefix server run test:live",
+    "deploy": "node scripts/deploy-cloud-run.mjs",
     "start": "npm --prefix server run start"
   },
   "engines": {

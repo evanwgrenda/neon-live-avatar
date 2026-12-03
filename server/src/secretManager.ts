@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ServerConfig } from './config.js';
+import { getGcpAccessToken } from './gcpAuth.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -112,8 +113,9 @@ async function fetchViaRestApi(
 
 /**
  * Fetches a secret value from GCP Secret Manager without ever logging or echoing the secret.
- * Uses direct Secret Manager REST API when an OAuth access token is present, otherwise
- * delegates cleanly to `gcloud secrets versions access latest`.
+ * Uses direct Secret Manager REST API when an OAuth access token is available
+ * (GOOGLE_OAUTH_ACCESS_TOKEN or Cloud Run Metadata Server), otherwise delegates cleanly
+ * to `gcloud secrets versions access latest`.
  */
 export const fetchSecretFromGcp: SecretFetcher = async ({ projectId, secretName }) => {
   const cleanProject = projectId.trim();
@@ -122,7 +124,7 @@ export const fetchSecretFromGcp: SecretFetcher = async ({ projectId, secretName 
     return null;
   }
 
-  const oauthToken = process.env.GOOGLE_OAUTH_ACCESS_TOKEN?.trim();
+  const oauthToken = await getGcpAccessToken();
   if (oauthToken) {
     const restVal = await fetchViaRestApi(cleanProject, cleanSecret, oauthToken);
     if (restVal) return restVal;

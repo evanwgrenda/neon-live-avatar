@@ -18,6 +18,7 @@ import {
   type HealthResponse,
   type PersonaResponse,
   type ServerMessage,
+  type SessionStartConfig,
   type VoiceResetResponse,
   type VoiceUploadResponse,
 } from '../../shared/protocol.js';
@@ -33,6 +34,11 @@ import {
   REPO_ROOT,
   type ServerConfig,
 } from './config.js';
+import type { AccessTokenProvider } from './gcpAuth.js';
+import {
+  hydratePrivateGcsAssets,
+  type GcsHydrationSummary,
+} from './gcsAssetLoader.js';
 import {
   GeminiLiveBridge,
   type LiveSessionFactory,
@@ -59,6 +65,8 @@ export interface CreateAvatarServerOptions {
   sessionFactory?: LiveSessionFactory;
   secretFetcher?: SecretFetcher;
   anamFetchFn?: FetchLike;
+  gcsFetchFn?: FetchLike;
+  gcsTokenProvider?: AccessTokenProvider;
 }
 
 export interface AvatarServerInstance {
@@ -69,8 +77,41 @@ export interface AvatarServerInstance {
   knowledgeStore: KnowledgeStore;
   mediaStore: MediaStore;
   getApiKeySource: () => ApiKeySource;
+  getGcsHydrationSummary: () => GcsHydrationSummary;
   start: (port?: number, host?: string) => Promise<{ port: number; host: string }>;
   close: () => Promise<void>;
+}
+
+class SlidingWindowRateLimiter {
+  private readonly hits = new Map<string, number[]>();
+  private readonly maxRequests: number;
+  private readonly windowMs: number;
+
+  constructor(maxRequests: number, windowMs = 60_000) {
+    this.maxRequests = maxRequests;
+    this.windowMs = windowMs;
+  }
+
+  allow(key: string, now = Date.now()): boolean {
+    const cutoff = now - this.windowMs;
+    const prev = this.hits.get(key) ?? [];
+    const recent = prev.filter((ts) => ts > cutoff);
+    if (recent.length >= this.maxRequests) {
+      this.hits.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.hits.set(key, recent);
+    // Keep memory bounded under burst traffic
+    if (this.hits.size > 1000) {
+      for (const [k, list] of this.hits) {
+        if (list.every((ts) => ts <= cutoff)) {
+          this.hits.delete(k);
+        }
+      }
+    }
+    return true;
+  }
 }
 
 function sendApiError(res: Response, statusCode: number, code: string, message: string): void {
@@ -202,6 +243,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   const config = options.config ?? loadConfig();
   const secretCache = new SecretCache();
   let apiKeySource: ApiKeySource = config.geminiApiKey ? 'env' : 'none';
+  let gcsHydrationSummary: GcsHydrationSummary = { downloaded: [], skipped: [], failed: [] };
+  const anamRateLimiter = new SlidingWindowRateLimiter(config.anamTokenRateLimitPerMin, 60_000);
+  const activeBridges = new Set<GeminiLiveBridge>();
   const knowledgeStore =
     options.knowledgeStore ??
     new KnowledgeStore(config.knowledgeBasePath, config.personaDirectivesPath);
@@ -223,7 +267,21 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   }
 
   const app = express();
+  app.set('trust proxy', true);
   app.use(cors({ origin: config.corsOrigin }));
+
+  const rejectInVisitorMode = (_req: Request, res: Response, next: NextFunction): void => {
+    if (config.publicVisitorMode) {
+      sendApiError(
+        res,
+        403,
+        'VISITOR_MODE_LOCKED',
+        'Avatar and voice uploads are disabled in public visitor mode.'
+      );
+      return;
+    }
+    next();
+  };
 
   /* ------------------------------------------------------------------------ */
   /* REST Endpoints                                                           */
@@ -244,6 +302,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
     const payload: HealthResponse = {
       ok: true,
+      publicVisitorMode: config.publicVisitorMode,
       geminiConfigured: Boolean(config.geminiApiKey),
       model: config.geminiLiveModel,
       avatarEngine: config.defaultAvatarEngine,
@@ -273,6 +332,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       const engines = buildEngineCapabilities(config);
 
       const payload: PersonaResponse = {
+        publicVisitorMode: config.publicVisitorMode,
         name: persona.name,
         role: persona.role,
         location: persona.location,
@@ -337,9 +397,27 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   });
 
   app.post('/api/anam/session-token', express.json({ limit: '64kb' }), async (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as AnamSessionTokenRequest;
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (config.publicVisitorMode && !anamRateLimiter.allow(clientIp)) {
+      sendApiError(
+        res,
+        429,
+        'RATE_LIMITED',
+        'Too many avatar session requests — please wait a moment and try again.'
+      );
+      return;
+    }
+
+    const rawBody = (
+      req.body && typeof req.body === 'object' ? req.body : {}
+    ) as AnamSessionTokenRequest;
+    // In public visitor mode, lock Anam session tokens strictly to the configured server avatar.
+    const effectiveRequest: AnamSessionTokenRequest = config.publicVisitorMode
+      ? { avatarId: config.anamAvatarId, avatarModel: config.anamAvatarModel }
+      : rawBody;
+
     try {
-      const result = await createAnamSessionToken(config, body, {
+      const result = await createAnamSessionToken(config, effectiveRequest, {
         cache: secretCache,
         secretFetcher: options.secretFetcher,
         fetchFn: options.anamFetchFn,
@@ -359,7 +437,11 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     }
   });
 
-  app.post('/api/upload/avatar', createUploadMiddleware(MAX_AVATAR_BYTES), (req, res) => {
+  app.post(
+    '/api/upload/avatar',
+    rejectInVisitorMode,
+    createUploadMiddleware(MAX_AVATAR_BYTES),
+    (req, res) => {
     const buffer = extractUploadedBuffer(req);
     if (!buffer) {
       sendApiError(
@@ -394,7 +476,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     }
   });
 
-  app.delete('/api/upload/avatar', (_req, res) => {
+  app.delete('/api/upload/avatar', rejectInVisitorMode, (_req, res) => {
     const reset = mediaStore.resetAvatar();
     const payload: AvatarResetResponse = {
       ok: true,
@@ -404,7 +486,11 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     res.json(payload);
   });
 
-  app.post('/api/upload/voice', createUploadMiddleware(MAX_VOICE_BYTES), (req, res) => {
+  app.post(
+    '/api/upload/voice',
+    rejectInVisitorMode,
+    createUploadMiddleware(MAX_VOICE_BYTES),
+    (req, res) => {
     const buffer = extractUploadedBuffer(req);
     if (!buffer) {
       sendApiError(
@@ -445,7 +531,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     }
   });
 
-  app.delete('/api/upload/voice', (_req, res) => {
+  app.delete('/api/upload/voice', rejectInVisitorMode, (_req, res) => {
     mediaStore.resetVoiceSample();
     const voice = resolveVoiceConfig(config, mediaStore);
     const payload: VoiceResetResponse = {
@@ -460,7 +546,11 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     res.json(payload);
   });
 
-  app.post('/api/upload/consent', createUploadMiddleware(MAX_VOICE_BYTES), (req, res) => {
+  app.post(
+    '/api/upload/consent',
+    rejectInVisitorMode,
+    createUploadMiddleware(MAX_VOICE_BYTES),
+    (req, res) => {
     const buffer = extractUploadedBuffer(req);
     if (!buffer) {
       sendApiError(
@@ -500,7 +590,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     }
   });
 
-  app.delete('/api/upload/consent', (_req, res) => {
+  app.delete('/api/upload/consent', rejectInVisitorMode, (_req, res) => {
     mediaStore.resetConsentClip();
     const voice = resolveVoiceConfig(config, mediaStore);
     const payload: ConsentResetResponse = {
@@ -514,10 +604,35 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     res.json(payload);
   });
 
-  // Serve built client bundle when running production `npm run build && npm start`
+  // Serve built client bundle + SPA fallback in production (`npm run build && npm start` / Cloud Run)
   const clientDistDir = path.join(REPO_ROOT, 'client', 'dist');
-  if (fs.existsSync(path.join(clientDistDir, 'index.html'))) {
-    app.use(express.static(clientDistDir));
+  const clientIndexHtml = path.join(clientDistDir, 'index.html');
+  const clientFaviconSvg = path.join(clientDistDir, 'favicon.svg');
+
+  app.get('/favicon.ico', (_req, res) => {
+    if (fs.existsSync(clientFaviconSvg)) {
+      res.type('image/svg+xml').sendFile(clientFaviconSvg);
+      return;
+    }
+    res.status(204).end();
+  });
+
+  if (fs.existsSync(clientIndexHtml)) {
+    app.use(
+      express.static(clientDistDir, {
+        index: 'index.html',
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
+    app.get(/^(?!\/api(?:\/|$)|\/ws(?:\/|$)).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(clientIndexHtml);
+    });
   }
 
   /* ------------------------------------------------------------------------ */
@@ -576,8 +691,31 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       switch (parsed.type) {
         case 'session.start': {
           if (bridge) {
+            activeBridges.delete(bridge);
             bridge.stop();
+            bridge = null;
           }
+          if (activeBridges.size >= config.maxConcurrentSessions) {
+            sendJson({ type: 'state', state: 'error' });
+            sendJson({
+              type: 'error',
+              code: 'MAX_SESSIONS_REACHED',
+              message:
+                'Evan’s live avatar is currently busy with other visitors — please try again in a moment.',
+            });
+            return;
+          }
+          const voiceState = resolveVoiceConfig(config, mediaStore);
+          const effectiveStartConfig: SessionStartConfig | undefined = config.publicVisitorMode
+            ? {
+                avatarEngine: config.defaultAvatarEngine,
+                thinkingLevel: config.thinkingLevel,
+                useVoiceSample: voiceState.voiceReplicationReady,
+                googleAvatarMode: config.googleLiveAvatarMode,
+                googleAvatarName: config.googleLiveAvatarName,
+              }
+            : parsed.config;
+
           bridge = new GeminiLiveBridge({
             config,
             knowledgeStore,
@@ -587,11 +725,13 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
             secretCache,
             secretFetcher: options.secretFetcher,
           });
-          void bridge.start(parsed.config);
+          activeBridges.add(bridge);
+          void bridge.start(effectiveStartConfig);
           break;
         }
         case 'session.stop': {
           if (bridge) {
+            activeBridges.delete(bridge);
             bridge.stop();
             bridge = null;
           } else {
@@ -637,6 +777,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
     const cleanup = (): void => {
       if (bridge) {
+        activeBridges.delete(bridge);
         bridge.stop();
         bridge = null;
       }
@@ -650,11 +791,30 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     port = config.port,
     host = config.host
   ): Promise<{ port: number; host: string }> => {
-    const hydrated = await hydrateGeminiApiKey(config, {
-      cache: secretCache,
-      fetcher: options.secretFetcher,
-    });
+    const [hydrated, gcsSummary] = await Promise.all([
+      hydrateGeminiApiKey(config, {
+        cache: secretCache,
+        fetcher: options.secretFetcher,
+      }),
+      hydratePrivateGcsAssets(config, {
+        tokenProvider: options.gcsTokenProvider,
+        fetchFn: options.gcsFetchFn,
+      }),
+    ]);
     apiKeySource = hydrated.source;
+    gcsHydrationSummary = gcsSummary;
+    if (gcsSummary.downloaded.length > 0) {
+      console.log(
+        `[neon-live-avatar] Hydrated private GCS assets: ${gcsSummary.downloaded.join(', ')}`
+      );
+    }
+    if (gcsSummary.failed.length > 0) {
+      console.warn(
+        `[neon-live-avatar] Private GCS hydration warnings: ${gcsSummary.failed
+          .map((f) => `${f.target} (${f.reason})`)
+          .join('; ')}`
+      );
+    }
 
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
@@ -696,6 +856,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     knowledgeStore,
     mediaStore,
     getApiKeySource: () => apiKeySource,
+    getGcsHydrationSummary: () => gcsHydrationSummary,
     start,
     close,
   };

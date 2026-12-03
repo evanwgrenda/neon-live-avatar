@@ -44,6 +44,11 @@ export const GOOGLE_PREBUILT_AVATARS = ['Ben', 'Clara', 'Marcus', 'Sofia'];
 
 export const DEFAULT_KNOWLEDGE_BASE_PATH =
   '/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts';
+export const FALLBACK_KNOWLEDGE_SNAPSHOT_PATH = path.join(
+  REPO_ROOT,
+  'knowledge',
+  'evan-knowledge.json'
+);
 export const DEFAULT_PERSONA_DIRECTIVES_PATH = path.join(
   REPO_ROOT,
   'knowledge',
@@ -51,6 +56,13 @@ export const DEFAULT_PERSONA_DIRECTIVES_PATH = path.join(
 );
 export const DEFAULT_HEADSHOT_PATH =
   '/Users/volpicel/AGY/drops/personal-website/public/evan.jpg';
+export const FALLBACK_HEADSHOT_PATH = path.join(
+  REPO_ROOT,
+  'knowledge',
+  'default-avatar.jpg'
+);
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 10;
+export const DEFAULT_ANAM_TOKEN_RATE_LIMIT_PER_MIN = 12;
 
 /**
  * Curated set of expressive native Gemini Live voices.
@@ -97,6 +109,9 @@ export const AVAILABLE_VOICES: VoiceOption[] = [
 export interface ServerConfig {
   port: number;
   host: string;
+  publicVisitorMode: boolean;
+  maxConcurrentSessions: number;
+  anamTokenRateLimitPerMin: number;
   geminiApiKey: string;
   gcpProjectId: string;
   gcpLocation: string;
@@ -123,6 +138,9 @@ export interface ServerConfig {
   headshotPath: string;
   voiceSamplePath: string;
   voiceConsentPath: string;
+  voiceSampleGcsUri: string;
+  voiceConsentGcsUri: string;
+  avatarImageGcsUri: string;
   uploadsDir: string;
   corsOrigin: string;
   vadSilenceDurationMs: number;
@@ -203,6 +221,29 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   const gcpSecretManagerEnabled = parseBooleanFlag(env.GCP_SECRET_MANAGER_ENABLED, true);
   const googleLiveAvatarUseVertex = parseBooleanFlag(env.GOOGLE_LIVE_AVATAR_USE_VERTEX, true);
+  const publicVisitorMode = parseBooleanFlag(env.PUBLIC_VISITOR_MODE, false);
+
+  const parsedMaxSessions = Number.parseInt(env.MAX_CONCURRENT_SESSIONS ?? '', 10);
+  const maxConcurrentSessions =
+    Number.isFinite(parsedMaxSessions) && parsedMaxSessions > 0
+      ? parsedMaxSessions
+      : DEFAULT_MAX_CONCURRENT_SESSIONS;
+
+  const parsedRateLimit = Number.parseInt(env.ANAM_TOKEN_RATE_LIMIT_PER_MIN ?? '', 10);
+  const anamTokenRateLimitPerMin =
+    Number.isFinite(parsedRateLimit) && parsedRateLimit > 0
+      ? parsedRateLimit
+      : DEFAULT_ANAM_TOKEN_RATE_LIMIT_PER_MIN;
+
+  const defaultHost =
+    env.K_SERVICE || env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1';
+
+  const defaultKnowledgePath = fs.existsSync(DEFAULT_KNOWLEDGE_BASE_PATH)
+    ? DEFAULT_KNOWLEDGE_BASE_PATH
+    : FALLBACK_KNOWLEDGE_SNAPSHOT_PATH;
+  const defaultHeadshot = fs.existsSync(DEFAULT_HEADSHOT_PATH)
+    ? DEFAULT_HEADSHOT_PATH
+    : FALLBACK_HEADSHOT_PATH;
 
   const rawDirectives = env.PERSONA_DIRECTIVES_PATH?.trim();
   const personaDirectivesPath =
@@ -218,7 +259,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   return {
     port,
-    host: env.HOST?.trim() || '127.0.0.1',
+    host: env.HOST?.trim() || defaultHost,
+    publicVisitorMode,
+    maxConcurrentSessions,
+    anamTokenRateLimitPerMin,
     geminiApiKey: (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? '').trim(),
     gcpProjectId: env.GCP_PROJECT_ID?.trim() || DEFAULT_GCP_PROJECT_ID,
     gcpLocation: env.GCP_LOCATION?.trim() || DEFAULT_GCP_LOCATION,
@@ -241,14 +285,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     anamAvatarId: env.ANAM_AVATAR_ID?.trim() || '',
     anamAvatarModel: env.ANAM_AVATAR_MODEL?.trim() || DEFAULT_ANAM_AVATAR_MODEL,
     anamApiBaseUrl: env.ANAM_API_BASE_URL?.trim() || DEFAULT_ANAM_API_BASE_URL,
-    knowledgeBasePath: resolveOptionalPath(
-      env.KNOWLEDGE_BASE_PATH,
-      DEFAULT_KNOWLEDGE_BASE_PATH
-    ),
+    knowledgeBasePath: resolveOptionalPath(env.KNOWLEDGE_BASE_PATH, defaultKnowledgePath),
     personaDirectivesPath,
-    headshotPath: resolveOptionalPath(env.HEADSHOT_PATH, DEFAULT_HEADSHOT_PATH),
+    headshotPath: resolveOptionalPath(env.HEADSHOT_PATH, defaultHeadshot),
     voiceSamplePath: resolveOptionalPath(env.VOICE_SAMPLE_PATH, ''),
     voiceConsentPath: resolveOptionalPath(env.VOICE_CONSENT_PATH, ''),
+    voiceSampleGcsUri: env.VOICE_SAMPLE_GCS_URI?.trim() || '',
+    voiceConsentGcsUri: env.VOICE_CONSENT_GCS_URI?.trim() || '',
+    avatarImageGcsUri: env.AVATAR_IMAGE_GCS_URI?.trim() || '',
     uploadsDir,
     corsOrigin: env.CORS_ORIGIN?.trim() || '*',
     vadSilenceDurationMs,

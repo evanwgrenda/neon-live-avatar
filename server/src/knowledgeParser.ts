@@ -737,9 +737,10 @@ function buildFromStructuredObject(
   for (const v of venturesAndCommunity) {
     if (v.summary) capturedLower.add(v.summary.toLowerCase());
   }
-  const extraFacts = landmarkExtras.extraFacts.filter(
-    (fact) => !capturedLower.has(fact.toLowerCase())
-  );
+  const extraFacts = dedupeStrings([
+    ...landmarkExtras.extraFacts,
+    ...asStringArray(data.extraFacts),
+  ]).filter((fact) => !capturedLower.has(fact.toLowerCase()));
 
   if (
     aboutParagraphs.length === 0 &&
