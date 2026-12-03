@@ -116,6 +116,19 @@ export interface BridgeOutputSink {
   sendAudioPcm: (pcm24kBuffer: Buffer) => void;
 }
 
+const VOICE_ACTIVITY_RMS_THRESHOLD = 0.012;
+
+export function computePcm16Rms(pcmChunk: Buffer): number {
+  const sampleCount = Math.floor(pcmChunk.length / 2);
+  if (sampleCount === 0) return 0;
+  let sumSquares = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const sample = pcmChunk.readInt16LE(i * 2) / 32768;
+    sumSquares += sample * sample;
+  }
+  return Math.sqrt(sumSquares / sampleCount);
+}
+
 export class GeminiLiveBridge {
   private readonly config: ServerConfig;
   private readonly knowledgeStore: KnowledgeStore;
@@ -417,10 +430,14 @@ export class GeminiLiveBridge {
   sendAudioPcm(pcm16kChunk: Buffer): void {
     if (!this.session || this.stopping || pcm16kChunk.length === 0) return;
 
-    if (this.state !== 'speaking') {
+    // Only anchor TTFB timing from actual vocal activity while listening; never overwrite
+    // timing during `thinking`/`speaking` or clear `suppressGenerationAudio` on ambient mic frames.
+    if (
+      this.state === 'listening' &&
+      computePcm16Rms(pcm16kChunk) >= VOICE_ACTIVITY_RMS_THRESHOLD
+    ) {
       this.lastUserActivityAt = Date.now();
     }
-    this.suppressGenerationAudio = false;
 
     try {
       this.session.sendRealtimeInput({
@@ -478,9 +495,12 @@ export class GeminiLiveBridge {
   interrupt(): void {
     if (!this.session || this.stopping) return;
 
-    // Suppress any remaining in-flight audio frames from the interrupted generation
-    // until either turnComplete arrives or the user begins a new turn.
-    this.suppressGenerationAudio = true;
+    // Only suppress remaining in-flight audio frames when a generation is actively
+    // in progress (`speaking` or `thinking`); interrupting while already `listening`
+    // must never swallow the next model turn.
+    if (this.state === 'speaking' || this.state === 'thinking') {
+      this.suppressGenerationAudio = true;
+    }
     this.turnFirstAudioSent = false;
     this.lastUserActivityAt = null;
 

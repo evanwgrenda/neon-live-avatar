@@ -275,13 +275,38 @@ describe('WebSocket /ws/live protocol, Gemini 4 Live config, and barge-in handli
     );
     expect(bargeIn).toEqual({ type: 'interrupted', reason: 'barge-in' });
 
-    // 2. Client-initiated interrupt suppresses trailing in-flight audio until turnComplete
+    // 2. Client-initiated interrupt while speaking must keep suppressing trailing audio
+    // even as continuous ambient mic PCM chunks keep streaming over the WebSocket.
+    const secondTurnPcm = Buffer.from([0x11, 0x22, 0x33, 0x44]);
+    capturedCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'audio/pcm;rate=24000',
+                data: secondTurnPcm.toString('base64'),
+              },
+            },
+          ],
+        },
+      },
+    } as LiveServerMessage);
+    await client.waitForBinaryCount(2);
+
     client.sendJson({ type: 'client.interrupt' });
     const clientInt = await client.waitForJson(
       (m) => m.type === 'interrupted' && m.reason === 'client'
     );
     expect(clientInt).toEqual({ type: 'interrupted', reason: 'client' });
 
+    // Stream continuous silent & ambient mic PCM frames immediately after client.interrupt
+    const silentMicFrame = Buffer.alloc(640, 0);
+    client.sendBinary(silentMicFrame);
+    client.sendBinary(micChunk);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Trailing audio from the interrupted turn must STILL be suppressed!
     const trailingPcm = Buffer.from([0x99, 0x88, 0x77, 0x66]);
     capturedCallbacks!.onmessage({
       serverContent: {
@@ -298,13 +323,71 @@ describe('WebSocket /ws/live protocol, Gemini 4 Live config, and barge-in handli
       },
     } as LiveServerMessage);
     await new Promise((r) => setTimeout(r, 40));
-    expect(client.binaryChunks.length).toBe(1); // Trailing audio cleanly suppressed!
+    expect(client.binaryChunks.length).toBe(2);
 
     // Turn complete re-arms normal playback
     capturedCallbacks!.onmessage({
       serverContent: { turnComplete: true },
     } as LiveServerMessage);
     await client.waitForJson((m) => m.type === 'turn.complete');
+
+    // 3. Interrupting while already `listening` must NOT swallow the next model turn
+    client.sendJson({ type: 'client.interrupt' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const thirdTurnPcm = Buffer.from([0xaa, 0xbb, 0xcc, 0xdd]);
+    capturedCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'audio/pcm;rate=24000',
+                data: thirdTurnPcm.toString('base64'),
+              },
+            },
+          ],
+        },
+      },
+    } as LiveServerMessage);
+    const chunksAfterIdleInt = await client.waitForBinaryCount(3);
+    expect(chunksAfterIdleInt[2].equals(thirdTurnPcm)).toBe(true);
+
+    capturedCallbacks!.onmessage({
+      serverContent: { turnComplete: true },
+    } as LiveServerMessage);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 4. TTFB accuracy: silent mic PCM chunks during `thinking` must NOT reset lastUserActivityAt
+    const metricsCountBefore = client.jsonMessages.filter((m) => m.type === 'metrics').length;
+    client.sendJson({ type: 'text.turn', text: 'What did you build at Deloitte?' });
+    await new Promise((r) => setTimeout(r, 45));
+    client.sendBinary(silentMicFrame);
+    await new Promise((r) => setTimeout(r, 45));
+
+    const fourthTurnPcm = Buffer.from([0x0a, 0x0b, 0x0c, 0x0d]);
+    capturedCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'audio/pcm;rate=24000',
+                data: fourthTurnPcm.toString('base64'),
+              },
+            },
+          ],
+        },
+      },
+    } as LiveServerMessage);
+    await client.waitForBinaryCount(4);
+
+    const metricsAfter = client.jsonMessages.filter(
+      (m): m is Extract<ServerMessage, { type: 'metrics' }> => m.type === 'metrics'
+    );
+    expect(metricsAfter.length).toBeGreaterThan(metricsCountBefore);
+    const latestMetric = metricsAfter[metricsAfter.length - 1];
+    expect(latestMetric.ttfbMs).toBeGreaterThanOrEqual(70);
 
     // Session stop cleanly closes upstream Gemini session
     client.sendJson({ type: 'session.stop' });
