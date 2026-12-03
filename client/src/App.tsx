@@ -26,6 +26,12 @@ import { LiveAudioEngine, type MicTelemetry } from './audio/liveAudioEngine';
 import { AvatarStage, type AvatarRigTelemetry } from './components/AvatarStage';
 import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { TranscriptDrawer, type TranscriptItem } from './components/TranscriptDrawer';
+import {
+  shouldShowErrorBanner,
+  shouldTrackServerInterrupt,
+  upsertTranscriptItem,
+  type ErrorBannerState,
+} from './utils/sessionUiState';
 import { trackNeonEvent } from './utils/telemetry';
 
 function formatClock(): string {
@@ -52,7 +58,7 @@ export function App() {
   const [sessionState, setSessionState] = useState<SessionState>('idle');
   const [sessionActive, setSessionActive] = useState<boolean>(false);
   const [interruptedFlash, setInterruptedFlash] = useState<boolean>(false);
-  const [errorBanner, setErrorBanner] = useState<{ code: string; message: string } | null>(null);
+  const [errorBanner, setErrorBanner] = useState<ErrorBannerState | null>(null);
 
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [echoGuard, setEchoGuard] = useState<boolean>(true);
@@ -144,35 +150,12 @@ export function App() {
 
   const appendOrUpdateTranscript = useCallback(
     (role: 'user' | 'assistant', text: string, finished: boolean) => {
-      const clean = text.trim();
-      if (!clean && !finished) return;
-
-      setTranscript((prev) => {
-        const next = [...prev];
-        const last = next[next.length - 1];
-        if (last && last.role === role && !last.finished) {
-          const combined = clean
-            ? clean.startsWith(last.text)
-              ? clean
-              : `${last.text}${last.text && !last.text.endsWith(' ') && !clean.startsWith(' ') ? ' ' : ''}${clean}`
-            : last.text;
-          next[next.length - 1] = {
-            ...last,
-            text: combined,
-            finished,
-          };
-          return next;
-        }
-        if (!clean) return prev;
-        next.push({
+      setTranscript((prev) =>
+        upsertTranscriptItem(prev, role, text, finished, () => ({
           id: makeId(),
-          role,
-          text: clean,
           timestamp: formatClock(),
-          finished,
-        });
-        return next.slice(-60);
-      });
+        })),
+      );
     },
     [],
   );
@@ -218,7 +201,9 @@ export function App() {
           setLastFlushMs(flushMs);
           setSessionState('listening');
           triggerInterruptFlash();
-          trackNeonEvent('interrupt', msg.reason);
+          if (shouldTrackServerInterrupt(msg.reason)) {
+            trackNeonEvent('interrupt', msg.reason);
+          }
           appendSystemTranscript(
             msg.reason === 'barge-in'
               ? '— Interrupted by voice barge-in —'
@@ -371,11 +356,10 @@ export function App() {
       if (!trimmed || !sessionActive) return;
       const sent = wsRef.current?.sendTextTurn(trimmed);
       if (sent) {
-        appendOrUpdateTranscript('user', trimmed, true);
         setTextDraft('');
       }
     },
-    [appendOrUpdateTranscript, sessionActive],
+    [sessionActive],
   );
 
   const handleTextFormSubmit = (e: FormEvent) => {
@@ -492,7 +476,7 @@ export function App() {
         )}
 
         {/* Runtime Error Notice */}
-        {errorBanner && !missingGeminiKey && (
+        {errorBanner && shouldShowErrorBanner(errorBanner, missingGeminiKey) && (
           <div className="notice-banner" role="alert" data-testid="error-banner">
             <AlertTriangle size={18} className="notice-icon" />
             <div>
