@@ -277,9 +277,9 @@ describe('Locked Public Visitor Mode (uploads 403, Anam lock + rate limit, WS lo
       voiceMode: 'voice-sample',
       voiceId: 'voice_evan_prod_verified',
     });
-    expect(capturedConnects[0]?.config.speechConfig?.voiceConfig?.voice).toBe(
-      'voice_evan_prod_verified'
-    );
+    expect(
+      capturedConnects[0]?.config.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName
+    ).toBe('Charon');
     expect(
       capturedConnects[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
     ).toBeUndefined();

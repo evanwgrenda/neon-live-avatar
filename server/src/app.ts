@@ -30,6 +30,7 @@ import {
   createAnamSessionToken,
   type FetchLike,
 } from './anamClient.js';
+import type { ClonedTtsStreamFactory } from './clonedTtsStream.js';
 import {
   AVAILABLE_VOICES,
   GOOGLE_PREBUILT_AVATARS,
@@ -74,6 +75,7 @@ export interface CreateAvatarServerOptions {
   knowledgeStore?: KnowledgeStore;
   mediaStore?: MediaStore;
   sessionFactory?: LiveSessionFactory;
+  clonedTtsStreamFactory?: ClonedTtsStreamFactory;
   secretFetcher?: SecretFetcher;
   anamFetchFn?: FetchLike;
   gcsFetchFn?: FetchLike;
@@ -932,6 +934,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
             mediaStore,
             sink: { sendJson, sendAudioPcm },
             sessionFactory: options.sessionFactory,
+            clonedTtsStreamFactory: options.clonedTtsStreamFactory,
             secretCache,
             secretFetcher: options.secretFetcher,
           });

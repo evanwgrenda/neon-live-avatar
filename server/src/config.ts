@@ -26,6 +26,7 @@ dotenv.config({ path: path.join(REPO_ROOT, '.env'), quiet: true });
 dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
+export const DEFAULT_GEMINI_CLONED_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 export const DEFAULT_GOOGLE_LIVE_AVATAR_MODEL = 'gemini-4-live';
 export const DEFAULT_GOOGLE_LIVE_AVATAR_FALLBACK_MODEL = 'gemini-3.8-live';
 export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
@@ -118,6 +119,7 @@ export interface ServerConfig {
   geminiApiKeySecret: string;
   gcpSecretManagerEnabled: boolean;
   geminiLiveModel: string;
+  geminiClonedTtsModel: string;
   geminiApiVersion: string;
   geminiVoiceId: string;
   geminiReplicatedVoiceId: string;
@@ -269,6 +271,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     geminiApiKeySecret: env.GEMINI_API_KEY_SECRET?.trim() || DEFAULT_GEMINI_API_KEY_SECRET,
     gcpSecretManagerEnabled,
     geminiLiveModel: env.GEMINI_LIVE_MODEL?.trim() || DEFAULT_GEMINI_LIVE_MODEL,
+    geminiClonedTtsModel: env.GEMINI_CLONED_TTS_MODEL?.trim() || DEFAULT_GEMINI_CLONED_TTS_MODEL,
     geminiApiVersion: env.GEMINI_API_VERSION?.trim() || 'v1beta',
     geminiVoiceId: env.GEMINI_VOICE_ID?.trim() || DEFAULT_GEMINI_VOICE_ID,
     geminiReplicatedVoiceId: env.GEMINI_REPLICATED_VOICE_ID?.trim() || '',

@@ -4,6 +4,11 @@ import {
   OUTPUT_SAMPLE_RATE,
   type VoiceTestSampleResponse,
 } from '../../shared/protocol.js';
+import {
+  createGeminiClonedTtsStream,
+  stripWavHeaderAndAlignPcm,
+  type PcmFramingState,
+} from './clonedTtsStream.js';
 import type { ServerConfig } from './config.js';
 import type { MediaStore } from './mediaStore.js';
 import {
@@ -16,6 +21,9 @@ import { resolveVoiceConfig } from './voiceResolver.js';
 
 export const DEFAULT_VOICE_TEST_PROMPT =
   "Say in one upbeat sentence: Hey, I'm Evan Grenda, building Neon Christmas every day with Gemini 4 Neon and Antigravity.";
+
+export const DEFAULT_CLONED_TTS_TEST_SENTENCE =
+  "Hey, I'm Evan Grenda, building Neon Christmas every day with Gemini 4 Neon and Antigravity!";
 
 export interface RunVoiceTestSampleParams {
   config: ServerConfig;
@@ -31,9 +39,12 @@ export type RunVoiceTestSampleFn = (
 ) => Promise<VoiceTestSampleResponse>;
 
 /**
- * Opens a short real `gemini-4-live` session using the exact same `resolveVoiceConfig()`
- * as `/ws/live`, captures the synthesized 24kHz PCM audio, measures acoustic F0 pitch
- * against `server/uploads/voice.wav`, and returns a playable WAV + pitch match proof.
+ * Tests the exact active voice resolved by `resolveVoiceConfig()`:
+ * - When a verified replicated `voice_...` ID is active (`useHybridClonedTts === true`),
+ *   streams real cloned speech via `gemini-3.8-flash-lite-tts` (`voiceConfig.voice`).
+ * - When a preset voice (`Charon`, etc.) is active, runs a live `gemini-4-live` turn.
+ *
+ * Returns a playable 24kHz WAV plus pure-TS autocorrelation F0 pitch proof vs `voice.wav`.
  */
 export async function runLiveVoiceTestSample(
   params: RunVoiceTestSampleParams
@@ -41,7 +52,7 @@ export async function runLiveVoiceTestSample(
   const { config, mediaStore } = params;
   const apiKey = config.geminiApiKey.trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured — cannot run Gemini 4 Live voice test.');
+    throw new Error('GEMINI_API_KEY is not configured — cannot run voice test sample.');
   }
 
   const voice = resolveVoiceConfig(config, mediaStore, {
@@ -60,8 +71,69 @@ export async function runLiveVoiceTestSample(
     }
   }
 
-  const prompt = params.prompt?.trim() || DEFAULT_VOICE_TEST_PROMPT;
   const timeoutMs = params.timeoutMs ?? 20_000;
+
+  // Path A: Verified cloned voice -> synthesize via streaming `gemini-3.8-flash-lite-tts`
+  if (voice.useHybridClonedTts && voice.replicatedVoiceId) {
+    const ttsModel = config.geminiClonedTtsModel;
+    const spokenText = params.prompt?.trim() || DEFAULT_CLONED_TTS_TEST_SENTENCE;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const pcmChunks: Buffer[] = [];
+    const framing: PcmFramingState = { strippedHeader: false, oddByte: null };
+
+    try {
+      const stream = createGeminiClonedTtsStream({
+        apiKey,
+        apiVersion: config.geminiApiVersion,
+        model: ttsModel,
+        voiceId: voice.replicatedVoiceId,
+        text: spokenText,
+        abortSignal: controller.signal,
+      });
+
+      for await (const chunk of stream) {
+        const aligned = stripWavHeaderAndAlignPcm(chunk.data, framing);
+        if (aligned.length > 0) {
+          pcmChunks.push(aligned);
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (pcmChunks.length === 0) {
+      throw new Error(`Cloned TTS model (${ttsModel}) did not return any audio for the voice test.`);
+    }
+
+    const pcm = Buffer.concat(pcmChunks);
+    const durationSec = Number((pcm.length / (OUTPUT_SAMPLE_RATE * 2)).toFixed(2));
+    const outputF0Hz = estimateMedianF0Hz(pcm, OUTPUT_SAMPLE_RATE, 1);
+    const wavBuf = encodePcm16AsWav(pcm, OUTPUT_SAMPLE_RATE, 1);
+    const { pitchMatch, warning } = evaluateVoicePitchMatch({
+      voiceMode: voice.voiceMode,
+      voiceId: voice.voiceId,
+      sampleF0Hz,
+      outputF0Hz,
+    });
+
+    return {
+      ok: true,
+      model: ttsModel,
+      voiceId: voice.voiceId,
+      voiceMode: voice.voiceMode,
+      sampleF0Hz,
+      outputF0Hz,
+      pitchMatch,
+      audioBase64Wav: wavBuf.toString('base64'),
+      durationSec,
+      transcript: spokenText,
+      warning,
+    };
+  }
+
+  // Path B: Preset Gemini Live voice (`Charon`, etc.) -> live `gemini-4-live` test
+  const prompt = params.prompt?.trim() || DEFAULT_VOICE_TEST_PROMPT;
   const model = config.geminiLiveModel;
 
   const ai = new GoogleGenAI({

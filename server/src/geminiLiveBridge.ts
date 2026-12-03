@@ -23,6 +23,10 @@ import {
 } from '../../shared/protocol.js';
 import { prepareCustomizedAvatarPortrait } from './avatarPhotoPrep.js';
 import {
+  ClonedTtsTurnSynthesizer,
+  type ClonedTtsStreamFactory,
+} from './clonedTtsStream.js';
+import {
   normalizeAvatarEngine,
   normalizeGoogleAvatarMode,
   normalizeThinkingLevel,
@@ -177,10 +181,12 @@ export class GeminiLiveBridge {
   private readonly mediaStore: MediaStore;
   private readonly sink: BridgeOutputSink;
   private readonly sessionFactory: LiveSessionFactory;
+  private readonly clonedTtsStreamFactory?: ClonedTtsStreamFactory;
   private readonly secretCache?: SecretCache;
   private readonly secretFetcher?: SecretFetcher;
 
   private session: LiveSessionHandle | null = null;
+  private clonedTts: ClonedTtsTurnSynthesizer | null = null;
   private state: SessionState = 'idle';
   private activeModel = '';
   private activeEngine: AvatarEngine = 'local-webgl';
@@ -205,6 +211,7 @@ export class GeminiLiveBridge {
     mediaStore: MediaStore;
     sink: BridgeOutputSink;
     sessionFactory?: LiveSessionFactory;
+    clonedTtsStreamFactory?: ClonedTtsStreamFactory;
     secretCache?: SecretCache;
     secretFetcher?: SecretFetcher;
   }) {
@@ -213,6 +220,7 @@ export class GeminiLiveBridge {
     this.mediaStore = options.mediaStore;
     this.sink = options.sink;
     this.sessionFactory = options.sessionFactory ?? createGeminiLiveSession;
+    this.clonedTtsStreamFactory = options.clonedTtsStreamFactory;
     this.secretCache = options.secretCache;
     this.secretFetcher = options.secretFetcher;
   }
@@ -372,6 +380,36 @@ export class GeminiLiveBridge {
     this.activeVoiceModeNote = voice.voiceModeNote;
     this.activeThinkingLevel = thinkingLevel;
     this.voiceConsentVerified = voice.usedCachedConsentSignature;
+
+    this.clonedTts?.stop();
+    this.clonedTts = null;
+    if (voice.useHybridClonedTts && voice.replicatedVoiceId) {
+      this.clonedTts = new ClonedTtsTurnSynthesizer({
+        apiKey: this.config.geminiApiKey,
+        apiVersion: this.config.geminiApiVersion,
+        voiceId: voice.replicatedVoiceId,
+        model: this.config.geminiClonedTtsModel,
+        streamFactory: this.clonedTtsStreamFactory,
+        onFirstAudio: () => {
+          if (!this.stopping && !this.suppressGenerationAudio) {
+            this.emitFirstTurnMediaMetrics();
+          }
+        },
+        onAudioPcm: (pcmChunk) => {
+          if (!this.stopping && !this.suppressGenerationAudio && pcmChunk.length > 0) {
+            this.sink.sendAudioPcm(pcmChunk);
+          }
+        },
+        onTurnDrained: () => {
+          if (this.stopping) return;
+          this.suppressGenerationAudio = false;
+          this.turnFirstMediaSent = false;
+          this.lastUserActivityAt = null;
+          this.sink.sendJson({ type: 'turn.complete' });
+          this.setState('listening');
+        },
+      });
+    }
 
     const fallbackModel =
       isGoogleLiveAvatar &&
@@ -630,6 +668,7 @@ export class GeminiLiveBridge {
 
     // 1. Server-side VAD barge-in interruption (START_OF_ACTIVITY_INTERRUPTS)
     if (content.interrupted) {
+      this.clonedTts?.interrupt();
       this.suppressGenerationAudio = false;
       this.turnFirstMediaSent = false;
       this.lastUserActivityAt = Date.now();
@@ -657,7 +696,7 @@ export class GeminiLiveBridge {
       }
     }
 
-    // 3. Real-time model speech transcription
+    // 3. Real-time model speech transcription (+ hybrid cloned TTS synthesis when active)
     if (
       content.outputTranscription &&
       !this.suppressGenerationAudio &&
@@ -675,6 +714,9 @@ export class GeminiLiveBridge {
           text,
           finished,
         });
+        if (this.clonedTts && text.length > 0) {
+          this.clonedTts.pushTextDelta(text);
+        }
       }
     }
 
@@ -716,7 +758,13 @@ export class GeminiLiveBridge {
             data: inline.data,
             timestampMs: Date.now(),
           });
-        } else if (!this.suppressGenerationAudio && (!mime || mime.startsWith('audio/'))) {
+        } else if (
+          !this.clonedTts &&
+          !this.suppressGenerationAudio &&
+          (!mime || mime.startsWith('audio/'))
+        ) {
+          // When hybrid cloned TTS is active, gemini-4-live's preset audio is intentionally
+          // suppressed so ONLY Evan's cloned voice streams to the browser / Anam WebRTC.
           const pcmBuffer = Buffer.from(inline.data, 'base64');
           if (pcmBuffer.length > 0) {
             this.emitFirstTurnMediaMetrics();
@@ -728,6 +776,22 @@ export class GeminiLiveBridge {
 
     // 5. Turn completion
     if (content.turnComplete) {
+      if (this.clonedTts) {
+        if (this.suppressGenerationAudio) {
+          // Turn was manually interrupted by client; discard any residual buffered text and settle.
+          this.clonedTts.interrupt();
+          this.suppressGenerationAudio = false;
+          this.turnFirstMediaSent = false;
+          this.lastUserActivityAt = null;
+          this.sink.sendJson({ type: 'turn.complete' });
+          this.setState('listening');
+        } else {
+          // Hold `turn.complete` until all queued cloned TTS audio chunks finish streaming.
+          this.clonedTts.markLiveTurnComplete();
+        }
+        return;
+      }
+
       this.suppressGenerationAudio = false;
       this.turnFirstMediaSent = false;
       this.lastUserActivityAt = null;
@@ -777,6 +841,7 @@ export class GeminiLiveBridge {
       return;
     }
 
+    this.clonedTts?.interrupt();
     this.suppressGenerationAudio = false;
     this.turnFirstMediaSent = false;
     this.lastUserActivityAt = Date.now();
@@ -802,6 +867,7 @@ export class GeminiLiveBridge {
   interrupt(): void {
     if (!this.session || this.stopping) return;
 
+    this.clonedTts?.interrupt();
     if (this.state === 'speaking' || this.state === 'thinking') {
       this.suppressGenerationAudio = true;
     }
@@ -814,6 +880,8 @@ export class GeminiLiveBridge {
 
   stop(): void {
     this.stopping = true;
+    this.clonedTts?.stop();
+    this.clonedTts = null;
     const active = this.session;
     this.session = null;
     if (active) {

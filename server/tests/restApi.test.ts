@@ -220,7 +220,7 @@ describe('REST API endpoints & media uploads', () => {
     expect(unverified.speechConfig.voiceConfig?.replicatedVoiceConfig).toBeUndefined();
     expect(unverified.speechConfig.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Charon');
 
-    // Verified voice_... ID via GEMINI_REPLICATED_VOICE_ID activates voiceConfig.voice cleanly
+    // Verified voice_... ID via GEMINI_REPLICATED_VOICE_ID activates hybrid cloned TTS cleanly
     const configWithId = loadConfig({
       UPLOADS_DIR: path.join(dir, 'uploads'),
       GEMINI_REPLICATED_VOICE_ID: 'voice_evan_verified_123',
@@ -228,9 +228,10 @@ describe('REST API endpoints & media uploads', () => {
     const idReplicated = resolveVoiceConfig(configWithId, mediaStore);
     expect(idReplicated.voiceMode).toBe('voice-sample');
     expect(idReplicated.voiceReplicationReady).toBe(true);
+    expect(idReplicated.useHybridClonedTts).toBe(true);
     expect(idReplicated.replicatedVoiceId).toBe('voice_evan_verified_123');
     expect(idReplicated.voiceId).toBe('voice_evan_verified_123');
-    expect(idReplicated.speechConfig.voiceConfig?.voice).toBe('voice_evan_verified_123');
+    expect(idReplicated.speechConfig.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Charon');
     expect(idReplicated.speechConfig.voiceConfig?.replicatedVoiceConfig).toBeUndefined();
   });
 });

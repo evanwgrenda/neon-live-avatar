@@ -43,6 +43,7 @@ export interface ResolvedVoiceSelection {
   consentClipWav: WavFormatInfo | null;
   voiceReplicationReady: boolean;
   replicatedVoiceId: string | null;
+  useHybridClonedTts: boolean;
   voiceEnrollmentError: string | null;
   usedCachedConsentSignature: boolean;
   speechConfig: SpeechConfig;
@@ -97,13 +98,17 @@ export function resolveVoiceConfig(
 
   const voiceReplicationReady = Boolean(verifiedReplicatedId);
 
-  // Path 1: Verified Gemini Voices API replicated voice ID (`voice_...` / `voicekey_...`)
+  // Path 1: Verified Gemini Voices API replicated voice ID (`voice_...` / `voicekey_...`).
+  // On Paid Tier 1/2, `gemini-4-live` rejects `voice_...` with 1008 ("requires Paid Quota Tier 3"),
+  // while streaming `gemini-3.8-flash-lite-tts` synthesizes `voice_...` at ~750ms TTFB matching Evan's F0.
+  // So we connect `gemini-4-live` safely with validated male preset `Charon` (muted server-side) for
+  // real-time VAD, barge-in, and intelligence, and stream Evan's cloned voice via `clonedTtsStream`.
+  const safeLivePreset = sanitizePresetVoiceId(undefined, config.geminiVoiceId);
   if (allowVoiceSample && verifiedReplicatedId && !isVertexAvatarSession) {
     return {
       voiceId: verifiedReplicatedId,
       voiceMode: 'voice-sample',
-      voiceModeNote:
-        'Verified Gemini Voices cloned voice active (`POST /v1beta/voices` consent-verified ID).',
+      voiceModeNote: `Cloned voice active via ${config.geminiLiveModel} + streaming ${config.geminiClonedTtsModel}.`,
       hasVoiceSample,
       voiceSampleFilename,
       voiceSampleWav,
@@ -112,11 +117,14 @@ export function resolveVoiceConfig(
       consentClipWav,
       voiceReplicationReady: true,
       replicatedVoiceId: verifiedReplicatedId,
+      useHybridClonedTts: true,
       voiceEnrollmentError: null,
       usedCachedConsentSignature: true,
       speechConfig: {
         voiceConfig: {
-          voice: verifiedReplicatedId,
+          prebuiltVoiceConfig: {
+            voiceName: safeLivePreset,
+          },
         },
       },
     };
@@ -163,6 +171,7 @@ export function resolveVoiceConfig(
     consentClipWav,
     voiceReplicationReady,
     replicatedVoiceId: verifiedReplicatedId || null,
+    useHybridClonedTts: false,
     voiceEnrollmentError: verifiedReplicatedId ? null : enrollmentError,
     usedCachedConsentSignature: false,
     speechConfig: {

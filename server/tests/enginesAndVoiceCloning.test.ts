@@ -355,16 +355,17 @@ describe('WAV Header Parser & Native Gemini Voice Replication', () => {
     expect(fs.existsSync(persistedPath)).toBe(true);
     expect(fs.statSync(persistedPath).mode & 0o777).toBe(0o600);
 
-    // 5. Next WS session sends verified voiceConfig.voice = 'voice_evan_verified_01'
+    // 5. Next WS session activates hybrid cloned TTS for 'voice_evan_verified_01' while keeping gemini-4-live on Charon (no Tier-3 1008!)
     const readyVerifiedPromise = waitReady();
     ws.send(JSON.stringify({ type: 'session.start' }));
     const readyVerified = await readyVerifiedPromise;
     expect(readyVerified.voiceMode).toBe('voice-sample');
     expect(readyVerified.voiceId).toBe('voice_evan_verified_01');
     expect(readyVerified.voiceConsentVerified).toBe(true);
-    expect(capturedRequests[1]?.config.speechConfig?.voiceConfig?.voice).toBe(
-      'voice_evan_verified_01'
-    );
+    expect(readyVerified.voiceModeNote).toContain('gemini-3.8-flash-lite-tts');
+    expect(
+      capturedRequests[1]?.config.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName
+    ).toBe('Charon');
     expect(
       capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
     ).toBeUndefined();
