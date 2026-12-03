@@ -18,7 +18,7 @@ const MOCK_CAPABILITIES: EngineCapabilitiesMap = {
     configured: false,
     useVertexAi: true,
     mode: 'custom-photo',
-    model: 'gemini-3.8-live',
+    model: 'gemini-4-live',
     projectId: 'neon-christmas-2026',
     location: 'us-central1',
     defaultAvatarName: 'Ben',

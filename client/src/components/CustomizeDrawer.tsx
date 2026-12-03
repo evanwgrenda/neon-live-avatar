@@ -551,7 +551,7 @@ export function CustomizeDrawer({
                 <p className="inline-note">
                   Model:{' '}
                   <span className="notice-code">
-                    {googleCapabilities?.model ?? 'gemini-3.8-live'}
+                    {googleCapabilities?.model ?? 'gemini-4-live'}
                   </span>{' '}
                   · {selectedEngineReadiness.note}
                 </p>

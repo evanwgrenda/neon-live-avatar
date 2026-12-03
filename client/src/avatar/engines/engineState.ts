@@ -81,7 +81,7 @@ export function getEngineReadiness(
     badge: ready ? '✦ Ready' : '✧ Needs Setup',
     note:
       status?.note ??
-      'Requires Vertex AI (gemini-3.8-live) with aiplatform.googleapis.com enabled and Live Avatar allowlisting.',
+      'Requires Vertex AI (gemini-4-live) with aiplatform.googleapis.com enabled and Live Avatar allowlisting.',
     missingEnvVars,
   };
 }
