@@ -20,7 +20,9 @@ import {
   type ServerMessage,
   type SessionStartConfig,
   type VoiceEnrollResponse,
+  type VoiceResetAllResponse,
   type VoiceResetResponse,
+  type VoiceTestSampleResponse,
   type VoiceUploadResponse,
 } from '../../shared/protocol.js';
 import {
@@ -62,6 +64,10 @@ import {
   type EnrollReplicatedVoiceFn,
 } from './voiceEnrollment.js';
 import { resolveVoiceConfig } from './voiceResolver.js';
+import {
+  runLiveVoiceTestSample,
+  type RunVoiceTestSampleFn,
+} from './voiceTestSample.js';
 
 export interface CreateAvatarServerOptions {
   config?: ServerConfig;
@@ -73,6 +79,7 @@ export interface CreateAvatarServerOptions {
   gcsFetchFn?: FetchLike;
   gcsTokenProvider?: AccessTokenProvider;
   enrollVoiceFn?: EnrollReplicatedVoiceFn;
+  testVoiceSampleFn?: RunVoiceTestSampleFn;
 }
 
 export interface AvatarServerInstance {
@@ -290,6 +297,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   };
 
   const enrollVoiceFn = options.enrollVoiceFn ?? enrollReplicatedVoice;
+  const testVoiceSampleFn = options.testVoiceSampleFn ?? runLiveVoiceTestSample;
 
   const attemptVoiceEnrollment = async (): Promise<{
     attempted: boolean;
@@ -352,6 +360,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         sampleSha256: result.sampleSha256,
         consentSha256: result.consentSha256,
       });
+      console.log(
+        `[neon-live-avatar] Verified Gemini Voices replicated voice enrolled: ${result.voiceId} (expires=${result.expireTime ?? 'sliding-1y'})`
+      );
       return {
         attempted: true,
         ok: true,
@@ -735,6 +746,73 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     };
     res.json(payload);
   });
+
+  app.delete('/api/upload/voice-all', rejectInVisitorMode, (_req, res) => {
+    mediaStore.resetVoiceSample();
+    mediaStore.resetConsentClip();
+    const voice = resolveVoiceConfig(config, mediaStore);
+    const payload: VoiceResetAllResponse = {
+      ok: true,
+      hasVoiceSample: false,
+      hasConsentClip: false,
+      voiceReplicationReady: false,
+      replicatedVoiceId: null,
+      voiceEnrollmentError: null,
+      voiceId: voice.voiceId,
+      voiceMode: voice.voiceMode,
+      voiceModeNote: voice.voiceModeNote,
+    };
+    res.json(payload);
+  });
+
+  app.post(
+    '/api/voice/test-sample',
+    rejectInVisitorMode,
+    express.json({ limit: '32kb' }),
+    async (req, res) => {
+      if (!config.geminiApiKey) {
+        await hydrateGeminiApiKey(config, {
+          cache: secretCache,
+          fetcher: options.secretFetcher,
+        });
+      }
+
+      if (!config.geminiApiKey) {
+        sendApiError(
+          res,
+          400,
+          'MISSING_API_KEY',
+          'GEMINI_API_KEY is not configured — cannot run Gemini 4 Live voice test.'
+        );
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        voiceId?: string;
+        useVoiceSample?: boolean;
+        prompt?: string;
+      };
+
+      try {
+        const result: VoiceTestSampleResponse = await testVoiceSampleFn({
+          config,
+          mediaStore,
+          voiceId: typeof body.voiceId === 'string' ? body.voiceId : undefined,
+          useVoiceSample:
+            typeof body.useVoiceSample === 'boolean' ? body.useVoiceSample : undefined,
+          prompt: typeof body.prompt === 'string' ? body.prompt : undefined,
+        });
+        res.json(result);
+      } catch (err) {
+        const rawMsg =
+          err instanceof Error ? err.message : 'Failed to run Gemini 4 Live voice test sample.';
+        const safeMsg = config.geminiApiKey
+          ? rawMsg.split(config.geminiApiKey).join('[REDACTED]')
+          : rawMsg;
+        sendApiError(res, 502, 'VOICE_TEST_FAILED', safeMsg);
+      }
+    }
+  );
 
   // Serve built client bundle + SPA fallback in production (`npm run build && npm start` / Cloud Run)
   const clientDistDir = path.join(REPO_ROOT, 'client', 'dist');

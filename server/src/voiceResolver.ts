@@ -1,8 +1,35 @@
 import type { SpeechConfig } from '@google/genai';
 import type { AvatarEngine, VoiceMode, WavFormatInfo } from '../../shared/protocol.js';
-import { isReplicatedVoiceIdentifier, type ServerConfig } from './config.js';
+import {
+  AVAILABLE_VOICES,
+  DEFAULT_GEMINI_VOICE_ID,
+  isReplicatedVoiceIdentifier,
+  type ServerConfig,
+} from './config.js';
 import type { MediaStore } from './mediaStore.js';
 import { describeWavMismatch } from './wavUtils.js';
+
+const CANONICAL_PRESET_VOICES = new Map<string, string>(
+  AVAILABLE_VOICES.map((voice) => [voice.id.toLowerCase(), voice.id])
+);
+
+/**
+ * Strictly validates a requested preset voice against known Gemini Live preset voices.
+ * Rejects stale/invalid strings such as `"replicated:voice.wav"` or unknown IDs so
+ * `prebuiltVoiceConfig.voiceName` NEVER triggers Gemini 4 Live's ~200 Hz female default fallback.
+ */
+export function sanitizePresetVoiceId(
+  requested: string | undefined,
+  fallback: string = DEFAULT_GEMINI_VOICE_ID
+): string {
+  const normalizedRequested = (requested ?? '').trim().toLowerCase();
+  const matchedRequested = CANONICAL_PRESET_VOICES.get(normalizedRequested);
+  if (matchedRequested) {
+    return matchedRequested;
+  }
+  const normalizedFallback = fallback.trim().toLowerCase();
+  return CANONICAL_PRESET_VOICES.get(normalizedFallback) ?? DEFAULT_GEMINI_VOICE_ID;
+}
 
 export interface ResolvedVoiceSelection {
   voiceId: string;
@@ -95,10 +122,8 @@ export function resolveVoiceConfig(
     };
   }
 
-  // Path 2: Explicit native Gemini Live preset voice (NEVER unset — prevents 200 Hz female fallback)
-  const presetVoiceId = isReplicatedVoiceIdentifier(requestedVoiceId)
-    ? config.geminiVoiceId
-    : requestedVoiceId;
+  // Path 2: Explicit native Gemini Live preset voice (strictly validated — NEVER allows invalid names like "replicated:voice.wav" that trigger the 200 Hz female default)
+  const presetVoiceId = sanitizePresetVoiceId(requestedVoiceId, config.geminiVoiceId);
 
   const inlinePairCompatible = Boolean(
     sample?.wavInfo?.isGeminiVoiceCloneCompatible &&

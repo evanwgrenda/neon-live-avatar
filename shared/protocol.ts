@@ -239,6 +239,32 @@ export interface VoiceEnrollResponse {
   voiceModeNote?: string;
 }
 
+export interface VoiceResetAllResponse {
+  ok: true;
+  hasVoiceSample: false;
+  hasConsentClip: false;
+  voiceReplicationReady: false;
+  replicatedVoiceId: null;
+  voiceEnrollmentError: null;
+  voiceId: string;
+  voiceMode: VoiceMode;
+  voiceModeNote?: string;
+}
+
+export interface VoiceTestSampleResponse {
+  ok: boolean;
+  model: string;
+  voiceId: string;
+  voiceMode: VoiceMode;
+  sampleF0Hz: number | null;
+  outputF0Hz: number | null;
+  pitchMatch: boolean;
+  audioBase64Wav: string;
+  durationSec: number;
+  transcript: string;
+  warning?: string | null;
+}
+
 export interface AnamSessionTokenRequest {
   avatarId?: string;
   avatarModel?: string;
