@@ -48,6 +48,7 @@ interface CustomizeDrawerProps {
   persona: PersonaResponse | null;
   engines: EngineCapabilitiesMap | null;
   selectedAvatarEngine: AvatarEngine;
+  activeModel?: string | null;
   googleAvatarMode: GoogleAvatarMode;
   googleAvatarName: string;
   anamAvatarIdOverride: string;
@@ -87,6 +88,7 @@ export function CustomizeDrawer({
   persona,
   engines,
   selectedAvatarEngine,
+  activeModel,
   googleAvatarMode,
   googleAvatarName,
   anamAvatarIdOverride,
@@ -551,7 +553,7 @@ export function CustomizeDrawer({
                 <p className="inline-note">
                   Model:{' '}
                   <span className="notice-code">
-                    {googleCapabilities?.model ?? 'gemini-4-live'}
+                    {(sessionActive && activeModel) || googleCapabilities?.model || 'gemini-4-live'}
                   </span>{' '}
                   · {selectedEngineReadiness.note}
                 </p>

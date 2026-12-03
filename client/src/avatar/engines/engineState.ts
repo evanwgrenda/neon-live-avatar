@@ -142,6 +142,8 @@ export function decodeBase64ToBytes(base64: string): Uint8Array {
   return new Uint8Array(0);
 }
 
+export const DEFAULT_GOOGLE_LIVE_MP4_MIME = 'video/mp4; codecs="avc1.42C01F, mp4a.40.2"';
+
 export function classifyVideoChunkMime(mimeType: string): 'image' | 'mse-video' | 'unsupported' {
   const normalized = mimeType.trim().toLowerCase().split(';')[0] ?? '';
   if (
@@ -156,4 +158,59 @@ export function classifyVideoChunkMime(mimeType: string): 'image' | 'mse-video' 
     return 'mse-video';
   }
   return 'unsupported';
+}
+
+/**
+ * Resolves bare `video/mp4` (rejected by Chrome's `MediaSource.isTypeSupported`)
+ * into the explicit H.264 + 24kHz AAC-LC codec string used by Google Live Avatars.
+ */
+export function resolveMseMimeType(mimeType: string): string {
+  const trimmed = mimeType.trim();
+  if (!trimmed) return DEFAULT_GOOGLE_LIVE_MP4_MIME;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'video/mp4' || (lower.startsWith('video/mp4') && !lower.includes('codecs='))) {
+    return DEFAULT_GOOGLE_LIVE_MP4_MIME;
+  }
+  return trimmed;
+}
+
+/**
+ * Computes rolling MSE SourceBuffer eviction bounds so continuous ~33 chunks/sec
+ * fMP4 streaming never accumulates unbounded memory or hits QuotaExceededError.
+ */
+export function computeMseEvictionRange(
+  bufferedStart: number,
+  bufferedEnd: number,
+  currentTime: number,
+): { start: number; end: number } | null {
+  if (bufferedEnd - bufferedStart > 12 && currentTime > 8) {
+    const removeEnd = Math.max(bufferedStart, currentTime - 5);
+    if (removeEnd > bufferedStart + 0.5) {
+      return { start: bufferedStart, end: removeEnd };
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes a gentle live-edge catch-up seek timestamp when playback falls behind
+ * (or starts before a non-zero initial DASH `tfdt` timestamp).
+ */
+export function computeMseLiveEdgeSeek(
+  bufferedStart: number,
+  bufferedEnd: number,
+  currentTime: number,
+  maxLagSec = 0.75,
+  targetLagSec = 0.15,
+): number | null {
+  if (!Number.isFinite(bufferedStart) || !Number.isFinite(bufferedEnd) || bufferedEnd <= bufferedStart) {
+    return null;
+  }
+  if (currentTime < bufferedStart) {
+    return bufferedStart;
+  }
+  if (bufferedEnd - currentTime > maxLagSec) {
+    return Math.max(bufferedStart, bufferedEnd - targetLagSec);
+  }
+  return null;
 }

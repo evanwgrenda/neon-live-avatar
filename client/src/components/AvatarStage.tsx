@@ -38,6 +38,8 @@ interface AvatarStageProps {
   avatarUrl: string;
   avatarEngine: AvatarEngine;
   engines?: EngineCapabilitiesMap | null;
+  googleAvatarMode?: 'custom-photo' | 'prebuilt';
+  googleAvatarName?: string;
   anamAvatarIdOverride?: string;
   anamConnectionState: AvatarEngineConnectionState;
   anamStatusDetail?: string | null;
@@ -52,6 +54,7 @@ interface AvatarStageProps {
   onLipSyncUpdate: (metrics: AudioLipSyncMetrics) => void;
   onRigTelemetry: (info: AvatarRigTelemetry) => void;
   onSwitchEngine: (engine: AvatarEngine) => void;
+  onUseGooglePrebuilt?: () => void;
 }
 
 function formatStatusLabel(
@@ -84,6 +87,8 @@ export function AvatarStage({
   avatarUrl,
   avatarEngine,
   engines,
+  googleAvatarMode = 'prebuilt',
+  googleAvatarName = 'Ben',
   anamAvatarIdOverride,
   anamConnectionState,
   anamStatusDetail,
@@ -98,6 +103,7 @@ export function AvatarStage({
   onLipSyncUpdate,
   onRigTelemetry,
   onSwitchEngine,
+  onUseGooglePrebuilt,
 }: AvatarStageProps) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -383,7 +389,6 @@ export function AvatarStage({
                 }`}
                 autoPlay
                 playsInline
-                muted
                 aria-label="Google Cloud Native Live Avatar stream"
                 data-testid="google-live-video"
               />
@@ -396,14 +401,27 @@ export function AvatarStage({
                       googleVideoTelemetry.error ||
                       googleReadiness.note}
                   </p>
-                  <div className="engine-setup-keys">
-                    <span className="notice-code">GOOGLE_LIVE_AVATAR_USE_VERTEX=true</span>
-                    <span className="notice-code">aiplatform.googleapis.com</span>
-                  </div>
+                  {!googleReadiness.ready && (
+                    <div className="engine-setup-keys">
+                      <span className="notice-code">GOOGLE_LIVE_AVATAR_USE_VERTEX=true</span>
+                      <span className="notice-code">aiplatform.googleapis.com</span>
+                    </div>
+                  )}
                   <div className="engine-setup-actions">
+                    {googleAvatarMode === 'custom-photo' && onUseGooglePrebuilt && (
+                      <button
+                        type="button"
+                        className="wire-btn active"
+                        style={{ padding: '6px 11px', fontSize: '11.5px' }}
+                        onClick={onUseGooglePrebuilt}
+                        data-testid="fallback-google-prebuilt-btn"
+                      >
+                        Use Prebuilt ({googleAvatarName})
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="wire-btn active"
+                      className={`wire-btn${googleAvatarMode !== 'custom-photo' || !onUseGooglePrebuilt ? ' active' : ''}`}
                       style={{ padding: '6px 11px', fontSize: '11.5px' }}
                       onClick={() => onSwitchEngine('local-webgl')}
                       data-testid="fallback-local-webgl-btn"

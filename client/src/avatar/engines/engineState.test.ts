@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { EngineCapabilitiesMap } from '../../../../shared/protocol';
 import {
   classifyVideoChunkMime,
+  computeMseEvictionRange,
+  computeMseLiveEdgeSeek,
   decodeBase64ToBytes,
+  DEFAULT_GOOGLE_LIVE_MP4_MIME,
   formatAvatarEngineLabel,
   getEngineReadiness,
   prepareAnamPcmChunk,
+  resolveMseMimeType,
   shouldMuteLocalSpeaker,
 } from './engineState';
 
@@ -89,5 +93,28 @@ describe('avatar engine state & PCM passthrough helpers', () => {
     expect(classifyVideoChunkMime('video/mp4; codecs="avc1.42E01E"')).toBe('mse-video');
     expect(classifyVideoChunkMime('video/webm')).toBe('mse-video');
     expect(classifyVideoChunkMime('video/h264')).toBe('unsupported');
+  });
+
+  it('resolves bare video/mp4 codecs and computes MSE rolling eviction & live-edge seek', () => {
+    expect(resolveMseMimeType('video/mp4')).toBe(DEFAULT_GOOGLE_LIVE_MP4_MIME);
+    expect(resolveMseMimeType('video/mp4; codecs="avc1.42C01F, mp4a.40.2"')).toBe(
+      'video/mp4; codecs="avc1.42C01F, mp4a.40.2"',
+    );
+    expect(resolveMseMimeType('video/webm; codecs="vp9, opus"')).toBe(
+      'video/webm; codecs="vp9, opus"',
+    );
+
+    // No eviction when buffer duration <= 12s or currentTime <= 8s
+    expect(computeMseEvictionRange(0, 10, 9)).toBeNull();
+    expect(computeMseEvictionRange(0, 15, 7)).toBeNull();
+    // Evicts from start up to currentTime - 5 once buffer > 12s and currentTime > 8s
+    expect(computeMseEvictionRange(0, 15, 14)).toEqual({ start: 0, end: 9 });
+
+    // Seeks into non-zero initial DASH tfdt start
+    expect(computeMseLiveEdgeSeek(0.12, 0.5, 0)).toBe(0.12);
+    // No seek when within 0.75s live-edge budget
+    expect(computeMseLiveEdgeSeek(0, 5.0, 4.5)).toBeNull();
+    // Gently catches up to bufferedEnd - 0.15 when lag exceeds 0.75s
+    expect(computeMseLiveEdgeSeek(0, 10.0, 8.8)).toBeCloseTo(9.85, 5);
   });
 });

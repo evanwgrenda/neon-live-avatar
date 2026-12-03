@@ -79,7 +79,7 @@ export function App() {
   const [avatarUrl, setAvatarUrl] = useState<string>('/api/avatar-image');
 
   const [selectedAvatarEngine, setSelectedAvatarEngine] = useState<AvatarEngine>('local-webgl');
-  const [googleAvatarMode, setGoogleAvatarMode] = useState<GoogleAvatarMode>('custom-photo');
+  const [googleAvatarMode, setGoogleAvatarMode] = useState<GoogleAvatarMode>('prebuilt');
   const [googleAvatarName, setGoogleAvatarName] = useState<string>('Ben');
   const [anamAvatarIdOverride, setAnamAvatarIdOverride] = useState<string>('');
 
@@ -264,6 +264,8 @@ export function App() {
         case 'session.ready':
           setActiveModel(msg.model);
           setActiveVoiceMode(msg.voiceMode);
+          if (msg.googleAvatarMode) setGoogleAvatarMode(msg.googleAvatarMode);
+          if (msg.googleAvatarName) setGoogleAvatarName(msg.googleAvatarName);
           engine?.setOutputSampleRate(msg.outputSampleRate);
           setSessionState('listening');
           setErrorBanner(null);
@@ -289,6 +291,9 @@ export function App() {
         case 'interrupted': {
           const flushMs = engine?.flushPlayback() ?? 0;
           anamEngineRef.current?.interrupt();
+          if (activeSessionEngineRef.current === 'google-live-avatar') {
+            googleVideoEngineRef.current?.jumpToLiveEdge();
+          }
           setLastFlushMs(flushMs);
           setSessionState('listening');
           triggerInterruptFlash();
@@ -428,6 +433,9 @@ export function App() {
     } else {
       engine.setSpeakerMuted(false);
       googleVideoEngineRef.current?.reset();
+      if (chosenEngine === 'google-live-avatar') {
+        googleVideoEngineRef.current?.prepareForPlayback();
+      }
     }
 
     // Attempt microphone capture with AEC/NS/AGC (still allow live text turns if mic permission is denied)
@@ -464,6 +472,7 @@ export function App() {
       onClose: () => {
         void anamEngineRef.current?.disconnect();
         setAnamConnectionState('idle');
+        googleVideoEngineRef.current?.reset();
         engine.setSpeakerMuted(false);
         engine.stopMicrophone();
         engine.flushPlayback();
@@ -501,6 +510,9 @@ export function App() {
     if (!sessionActive) return;
     const flushMs = audioEngineRef.current?.flushPlayback() ?? 0;
     anamEngineRef.current?.interrupt();
+    if (activeSessionEngineRef.current === 'google-live-avatar') {
+      googleVideoEngineRef.current?.jumpToLiveEdge();
+    }
     setLastFlushMs(flushMs);
     wsRef.current?.sendInterrupt();
     setSessionState('listening');
@@ -647,6 +659,8 @@ export function App() {
           avatarUrl={avatarUrl}
           avatarEngine={selectedAvatarEngine}
           engines={activeEngines}
+          googleAvatarMode={googleAvatarMode}
+          googleAvatarName={googleAvatarName}
           anamAvatarIdOverride={anamAvatarIdOverride}
           anamConnectionState={anamConnectionState}
           anamStatusDetail={anamStatusDetail}
@@ -663,6 +677,11 @@ export function App() {
           onSwitchEngine={(engine) => {
             trackNeonEvent('switch_avatar_engine', engine);
             handleSelectAvatarEngine(engine);
+          }}
+          onUseGooglePrebuilt={() => {
+            setGoogleAvatarMode('prebuilt');
+            setGoogleErrorMessage(null);
+            setErrorBanner(null);
           }}
         />
 
@@ -897,6 +916,7 @@ export function App() {
         persona={persona}
         engines={activeEngines}
         selectedAvatarEngine={selectedAvatarEngine}
+        activeModel={activeModel}
         googleAvatarMode={googleAvatarMode}
         googleAvatarName={googleAvatarName}
         anamAvatarIdOverride={anamAvatarIdOverride}

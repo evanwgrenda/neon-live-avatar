@@ -1,4 +1,11 @@
-import { classifyVideoChunkMime, decodeBase64ToBytes } from './engineState';
+import {
+  classifyVideoChunkMime,
+  computeMseEvictionRange,
+  computeMseLiveEdgeSeek,
+  decodeBase64ToBytes,
+  DEFAULT_GOOGLE_LIVE_MP4_MIME,
+  resolveMseMimeType,
+} from './engineState';
 
 export interface GoogleLiveVideoTelemetry {
   hasVideo: boolean;
@@ -11,8 +18,10 @@ export interface GoogleLiveVideoTelemetry {
 /**
  * Renders incoming native Gemini Live Avatar `video.chunk` frames cleanly inside
  * the warm-amber portrait aperture:
+ * - Supports live interleaved DASH fMP4 streams (`video/mp4; codecs="avc1.42C01F, mp4a.40.2"`)
+ *   via MediaSource Extensions in `segments` mode (preserving `tfdt` A/V sync for muxed 24kHz AAC-LC)
+ *   with rolling buffer eviction and gentle live-edge catch-up
  * - Supports frame-by-frame `image/jpeg`, `image/png`, `image/webp` rendered cover-cropped on `<canvas>`
- * - Supports MSE container streams (`video/mp4`, `video/webm`) appended smoothly to `<video>`
  * - Surfaces unsupported codecs transparently without mocking or crashing
  */
 export class GoogleLiveVideoEngine {
@@ -25,6 +34,7 @@ export class GoogleLiveVideoEngine {
   private sourceBuffer: SourceBuffer | null = null;
   private mseMimeType: string | null = null;
   private mseQueue: Uint8Array[] = [];
+  private videoDecodedReady = false;
 
   private pendingFrameQueue: Array<{ mimeType: string; bytes: Uint8Array }> = [];
   private decodingFrame = false;
@@ -34,13 +44,69 @@ export class GoogleLiveVideoEngine {
   private lastError: string | null = null;
   private disposed = false;
 
+  private readonly handleVideoReady = () => {
+    if (this.disposed) return;
+    if (!this.videoDecodedReady) {
+      this.videoDecodedReady = true;
+      this.emitTelemetry();
+    }
+    if (this.videoEl && this.videoEl.paused) {
+      void this.videoEl.play().catch(() => undefined);
+    }
+  };
+
   constructor(onTelemetry?: (info: GoogleLiveVideoTelemetry) => void) {
     this.onTelemetry = onTelemetry;
   }
 
   public attach(canvas: HTMLCanvasElement | null, videoEl: HTMLVideoElement | null): void {
+    if (this.videoEl && this.videoEl !== videoEl) {
+      this.videoEl.removeEventListener('loadeddata', this.handleVideoReady);
+      this.videoEl.removeEventListener('playing', this.handleVideoReady);
+    }
+
     this.canvas = canvas;
     this.videoEl = videoEl;
+
+    if (videoEl) {
+      videoEl.muted = false;
+      videoEl.addEventListener('loadeddata', this.handleVideoReady);
+      videoEl.addEventListener('playing', this.handleVideoReady);
+    }
+  }
+
+  /**
+   * Called directly inside the "Start Conversation" user gesture so Chrome permits
+   * unmuted playback of the muxed 24kHz AAC-LC audio track inside `<video>`.
+   */
+  public prepareForPlayback(): void {
+    const videoEl = this.videoEl;
+    if (!videoEl) return;
+    videoEl.muted = false;
+    videoEl.volume = 1.0;
+    if (videoEl.readyState >= 2 && videoEl.paused) {
+      void videoEl.play().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Skips buffered pre-interrupt frames and jumps straight to the live edge on barge-in
+   * without tearing down the MSE MediaSource (which holds the fMP4 init segment).
+   */
+  public jumpToLiveEdge(): void {
+    const sb = this.sourceBuffer;
+    const videoEl = this.videoEl;
+    if (!sb || !videoEl || sb.buffered.length === 0) return;
+
+    try {
+      const start = sb.buffered.start(0);
+      const end = sb.buffered.end(sb.buffered.length - 1);
+      if (end - videoEl.currentTime > 0.18) {
+        videoEl.currentTime = Math.max(start, end - 0.08);
+      }
+    } catch {
+      // Ignore transient buffered range exceptions during active update
+    }
   }
 
   public pushVideoChunk(mimeType: string, base64Data: string): void {
@@ -166,20 +232,44 @@ export class GoogleLiveVideoEngine {
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, displayW, displayH);
   }
 
-  private appendMseChunk(mimeType: string, bytes: Uint8Array): void {
+  private pickSupportedMseMime(rawMimeType: string): string | null {
+    if (typeof MediaSource === 'undefined') return null;
+
+    const resolved = resolveMseMimeType(rawMimeType);
+    const candidates = [
+      resolved,
+      DEFAULT_GOOGLE_LIVE_MP4_MIME,
+      'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+      'video/mp4; codecs="avc1.42C01F"',
+    ];
+
+    for (const candidate of candidates) {
+      if (MediaSource.isTypeSupported(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  private appendMseChunk(rawMimeType: string, bytes: Uint8Array): void {
     const videoEl = this.videoEl;
-    if (!videoEl || typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(mimeType)) {
-      this.lastError = `Browser MediaSource does not support "${mimeType}".`;
+    const supportedMime = this.pickSupportedMseMime(rawMimeType);
+    if (!videoEl || !supportedMime) {
+      this.lastError = `Browser MediaSource does not support "${resolveMseMimeType(rawMimeType)}".`;
       this.emitTelemetry();
       return;
     }
 
-    if (!this.mediaSource || this.mseMimeType !== mimeType) {
+    if (!this.mediaSource || this.mseMimeType !== supportedMime) {
       this.teardownMse();
-      this.mseMimeType = mimeType;
+      this.mseMimeType = supportedMime;
+      this.videoDecodedReady = false;
+
       const ms = new MediaSource();
       this.mediaSource = ms;
       this.mediaSourceUrl = URL.createObjectURL(ms);
+      videoEl.muted = false;
+      videoEl.volume = 1.0;
       videoEl.src = this.mediaSourceUrl;
       void videoEl.play().catch(() => undefined);
 
@@ -188,9 +278,11 @@ export class GoogleLiveVideoEngine {
         () => {
           if (this.mediaSource !== ms || this.disposed) return;
           try {
-            const sb = ms.addSourceBuffer(mimeType);
-            sb.mode = 'sequence';
+            const sb = ms.addSourceBuffer(supportedMime);
+            // Interleaved video (avc1) + audio (mp4a) fMP4 fragments carry real tfdt timestamps
+            sb.mode = 'segments';
             sb.addEventListener('updateend', () => {
+              this.syncLiveEdge();
               this.flushMseQueue();
             });
             this.sourceBuffer = sb;
@@ -209,9 +301,48 @@ export class GoogleLiveVideoEngine {
     this.flushMseQueue();
   }
 
+  private syncLiveEdge(): void {
+    const sb = this.sourceBuffer;
+    const videoEl = this.videoEl;
+    if (!sb || !videoEl || sb.updating || sb.buffered.length === 0) return;
+
+    try {
+      const start = sb.buffered.start(0);
+      const end = sb.buffered.end(sb.buffered.length - 1);
+      const targetTime = computeMseLiveEdgeSeek(start, end, videoEl.currentTime);
+      if (targetTime !== null) {
+        videoEl.currentTime = targetTime;
+      }
+      if (videoEl.paused && videoEl.readyState >= 2) {
+        void videoEl.play().catch(() => undefined);
+      }
+    } catch {
+      // Ignore transient seek/range errors while MediaSource updates
+    }
+  }
+
   private flushMseQueue(): void {
     const sb = this.sourceBuffer;
-    if (!sb || sb.updating || this.mseQueue.length === 0) return;
+    const ms = this.mediaSource;
+    const videoEl = this.videoEl;
+    if (!sb || sb.updating || !ms || ms.readyState !== 'open') return;
+
+    // Rolling buffer eviction prevents continuous ~730 KB/s fMP4 streams from hitting QuotaExceededError
+    if (videoEl && sb.buffered.length > 0) {
+      try {
+        const start = sb.buffered.start(0);
+        const end = sb.buffered.end(sb.buffered.length - 1);
+        const evict = computeMseEvictionRange(start, end, videoEl.currentTime);
+        if (evict) {
+          sb.remove(evict.start, evict.end);
+          return;
+        }
+      } catch {
+        // Proceed with append if buffered inspection throws
+      }
+    }
+
+    if (this.mseQueue.length === 0) return;
     const chunk = this.mseQueue.shift();
     if (!chunk) return;
 
@@ -224,6 +355,26 @@ export class GoogleLiveVideoEngine {
       this.lastError = null;
       this.emitTelemetry();
     } catch (err) {
+      // Recover gracefully from QuotaExceededError by evicting older media and retrying the chunk
+      if (
+        err instanceof DOMException &&
+        err.name === 'QuotaExceededError' &&
+        videoEl &&
+        sb.buffered.length > 0
+      ) {
+        this.mseQueue.unshift(chunk);
+        try {
+          const start = sb.buffered.start(0);
+          const removeEnd = Math.max(start + 1, videoEl.currentTime - 1);
+          if (removeEnd > start) {
+            sb.remove(start, removeEnd);
+            return;
+          }
+        } catch {
+          // Fall through to surface error
+        }
+      }
+
       this.lastError =
         err instanceof Error ? err.message : 'Failed to append native video chunk.';
       this.emitTelemetry();
@@ -234,6 +385,7 @@ export class GoogleLiveVideoEngine {
     this.mseQueue = [];
     this.sourceBuffer = null;
     this.mseMimeType = null;
+    this.videoDecodedReady = false;
 
     if (this.mediaSource && this.mediaSource.readyState === 'open') {
       try {
@@ -245,6 +397,7 @@ export class GoogleLiveVideoEngine {
     this.mediaSource = null;
 
     if (this.videoEl) {
+      this.videoEl.pause();
       this.videoEl.removeAttribute('src');
       this.videoEl.load();
     }
@@ -271,14 +424,23 @@ export class GoogleLiveVideoEngine {
 
   public dispose(): void {
     this.disposed = true;
+    if (this.videoEl) {
+      this.videoEl.removeEventListener('loadeddata', this.handleVideoReady);
+      this.videoEl.removeEventListener('playing', this.handleVideoReady);
+    }
     this.reset();
     this.canvas = null;
     this.videoEl = null;
   }
 
   private emitTelemetry(): void {
+    const hasMseVideo =
+      this.activeMode === 'mse-video' &&
+      (this.videoDecodedReady || (this.videoEl?.readyState ?? 0) >= 2 || this.framesRendered >= 3);
+    const hasCanvasVideo = this.activeMode === 'canvas-frame' && this.framesRendered > 0;
+
     this.onTelemetry?.({
-      hasVideo: this.framesRendered > 0,
+      hasVideo: hasMseVideo || hasCanvasVideo,
       mode: this.activeMode,
       framesRendered: this.framesRendered,
       lastMimeType: this.lastMimeType,
