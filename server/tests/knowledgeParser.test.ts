@@ -214,10 +214,13 @@ describe('Persona System Prompt Grounding, Directives & Out-of-Scope Deflection'
     expect(directivesIdx).toBeGreaterThan(0);
     expect(kbIdx).toBeGreaterThan(directivesIdx);
 
-    // Interview directives & framing
+    // Interview directives & brevity framing
     expect(prompt).toContain('Neon Christmas');
     expect(prompt).toContain('Gemini 4 Neon');
     expect(prompt).toContain('Antigravity');
+    expect(prompt).toContain('1 to 2 short, breezy sentences MAX');
+    expect(prompt).toContain('1 to 3 punchy sentences');
+    expect(prompt).toContain('1 to 3 concise sentences');
     expect(prompt).toContain('built on my own time');
     expect(prompt).toContain('Google Cloud');
     expect(prompt).toContain('ONLY mention Amazon Web Services (AWS)');
