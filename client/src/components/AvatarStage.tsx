@@ -37,6 +37,7 @@ export interface AvatarRigTelemetry {
 interface AvatarStageProps {
   avatarUrl: string;
   avatarEngine: AvatarEngine;
+  publicVisitorMode?: boolean;
   engines?: EngineCapabilitiesMap | null;
   googleAvatarMode?: 'custom-photo' | 'prebuilt';
   googleAvatarName?: string;
@@ -86,6 +87,7 @@ function formatStatusLabel(
 export function AvatarStage({
   avatarUrl,
   avatarEngine,
+  publicVisitorMode = false,
   engines,
   googleAvatarMode = 'prebuilt',
   googleAvatarName = 'Ben',
@@ -326,36 +328,44 @@ export function AvatarStage({
               {showAnamSetupCard && (
                 <div className="engine-setup-card" data-testid="engine-setup-card">
                   <span className="status-spark neon-text">✧</span>
-                  <h3 className="engine-setup-title">Anam.ai Setup Required</h3>
+                  <h3 className="engine-setup-title">
+                    {publicVisitorMode ? 'Live Avatar Reconnecting' : 'Anam.ai Setup Required'}
+                  </h3>
                   <p className="engine-setup-body">
-                    {anamConnectionState === 'error' && anamStatusDetail
-                      ? anamStatusDetail
-                      : 'Add your Anam Lab credentials to .env to stream photorealistic WebRTC video with 24kHz Gemini audio passthrough.'}
+                    {publicVisitorMode
+                      ? 'The live video stream is momentarily unavailable. Please try starting the conversation again in a moment.'
+                      : anamConnectionState === 'error' && anamStatusDetail
+                        ? anamStatusDetail
+                        : 'Add your Anam Lab credentials to .env to stream photorealistic WebRTC video with 24kHz Gemini audio passthrough.'}
                   </p>
-                  <div className="engine-setup-keys">
-                    <span className="notice-code">ANAM_API_KEY</span>
-                    <span className="notice-code">ANAM_AVATAR_ID</span>
-                  </div>
-                  <div className="engine-setup-actions">
-                    <button
-                      type="button"
-                      className="wire-btn active"
-                      style={{ padding: '6px 11px', fontSize: '11.5px' }}
-                      onClick={() => onSwitchEngine('local-webgl')}
-                      data-testid="fallback-local-webgl-btn"
-                    >
-                      Use {formatAvatarEngineLabel('local-webgl')}
-                    </button>
-                    <button
-                      type="button"
-                      className="wire-btn"
-                      style={{ padding: '6px 11px', fontSize: '11.5px' }}
-                      onClick={() => onSwitchEngine('google-live-avatar')}
-                      data-testid="fallback-google-live-btn"
-                    >
-                      Try {formatAvatarEngineLabel('google-live-avatar')}
-                    </button>
-                  </div>
+                  {!publicVisitorMode && (
+                    <>
+                      <div className="engine-setup-keys">
+                        <span className="notice-code">ANAM_API_KEY</span>
+                        <span className="notice-code">ANAM_AVATAR_ID</span>
+                      </div>
+                      <div className="engine-setup-actions">
+                        <button
+                          type="button"
+                          className="wire-btn active"
+                          style={{ padding: '6px 11px', fontSize: '11.5px' }}
+                          onClick={() => onSwitchEngine('local-webgl')}
+                          data-testid="fallback-local-webgl-btn"
+                        >
+                          Use {formatAvatarEngineLabel('local-webgl')}
+                        </button>
+                        <button
+                          type="button"
+                          className="wire-btn"
+                          style={{ padding: '6px 11px', fontSize: '11.5px' }}
+                          onClick={() => onSwitchEngine('google-live-avatar')}
+                          data-testid="fallback-google-live-btn"
+                        >
+                          Try {formatAvatarEngineLabel('google-live-avatar')}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </>
@@ -395,49 +405,55 @@ export function AvatarStage({
               {showGoogleSetupCard && (
                 <div className="engine-setup-card" data-testid="engine-setup-card">
                   <span className="status-spark neon-text">✧</span>
-                  <h3 className="engine-setup-title">Google Live Avatar (Vertex AI)</h3>
+                  <h3 className="engine-setup-title">
+                    {publicVisitorMode ? 'Live Avatar Reconnecting' : 'Google Live Avatar (Vertex AI)'}
+                  </h3>
                   <p className="engine-setup-body">
-                    {googleErrorMessage ||
-                      googleVideoTelemetry.error ||
-                      googleReadiness.note}
+                    {publicVisitorMode
+                      ? 'The live video stream is momentarily unavailable. Please try starting the conversation again in a moment.'
+                      : googleErrorMessage ||
+                        googleVideoTelemetry.error ||
+                        googleReadiness.note}
                   </p>
-                  {!googleReadiness.ready && (
+                  {!publicVisitorMode && !googleReadiness.ready && (
                     <div className="engine-setup-keys">
                       <span className="notice-code">GOOGLE_LIVE_AVATAR_USE_VERTEX=true</span>
                       <span className="notice-code">aiplatform.googleapis.com</span>
                     </div>
                   )}
-                  <div className="engine-setup-actions">
-                    {googleAvatarMode === 'custom-photo' && onUseGooglePrebuilt && (
+                  {!publicVisitorMode && (
+                    <div className="engine-setup-actions">
+                      {googleAvatarMode === 'custom-photo' && onUseGooglePrebuilt && (
+                        <button
+                          type="button"
+                          className="wire-btn active"
+                          style={{ padding: '6px 11px', fontSize: '11.5px' }}
+                          onClick={onUseGooglePrebuilt}
+                          data-testid="fallback-google-prebuilt-btn"
+                        >
+                          Use Prebuilt ({googleAvatarName})
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="wire-btn active"
+                        className={`wire-btn${googleAvatarMode !== 'custom-photo' || !onUseGooglePrebuilt ? ' active' : ''}`}
                         style={{ padding: '6px 11px', fontSize: '11.5px' }}
-                        onClick={onUseGooglePrebuilt}
-                        data-testid="fallback-google-prebuilt-btn"
+                        onClick={() => onSwitchEngine('local-webgl')}
+                        data-testid="fallback-local-webgl-btn"
                       >
-                        Use Prebuilt ({googleAvatarName})
+                        Use {formatAvatarEngineLabel('local-webgl')}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className={`wire-btn${googleAvatarMode !== 'custom-photo' || !onUseGooglePrebuilt ? ' active' : ''}`}
-                      style={{ padding: '6px 11px', fontSize: '11.5px' }}
-                      onClick={() => onSwitchEngine('local-webgl')}
-                      data-testid="fallback-local-webgl-btn"
-                    >
-                      Use {formatAvatarEngineLabel('local-webgl')}
-                    </button>
-                    <button
-                      type="button"
-                      className="wire-btn"
-                      style={{ padding: '6px 11px', fontSize: '11.5px' }}
-                      onClick={() => onSwitchEngine('anam')}
-                      data-testid="fallback-anam-btn"
-                    >
-                      Try {formatAvatarEngineLabel('anam')}
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="wire-btn"
+                        style={{ padding: '6px 11px', fontSize: '11.5px' }}
+                        onClick={() => onSwitchEngine('anam')}
+                        data-testid="fallback-anam-btn"
+                      >
+                        Try {formatAvatarEngineLabel('anam')}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </>

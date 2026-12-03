@@ -1,4 +1,8 @@
+import type { AvatarEngine, VoiceMode } from '../../../shared/protocol';
+import { formatAvatarEngineShortTag } from '../avatar/engines/engineState';
 import type { TranscriptItem } from '../components/TranscriptDrawer';
+
+export const DEFAULT_USE_VOICE_SAMPLE = true;
 
 export interface ErrorBannerState {
   code: string;
@@ -8,6 +12,77 @@ export interface ErrorBannerState {
 export interface TranscriptItemMeta {
   id: string;
   timestamp: string;
+}
+
+export interface VisitorModeUiPolicy {
+  showCustomizeControls: boolean;
+  showMeshToggle: boolean;
+  showEngineSetupControls: boolean;
+}
+
+export function getVisitorModeUiPolicy(publicVisitorMode: boolean): VisitorModeUiPolicy {
+  return {
+    showCustomizeControls: !publicVisitorMode,
+    showMeshToggle: !publicVisitorMode,
+    showEngineSetupControls: !publicVisitorMode,
+  };
+}
+
+/**
+ * Resolves whether `session.start` requests the native replicated voice clip.
+ * Defaults to `true` before `/api/persona` loads to eliminate startup race fallbacks,
+ * and stays locked to `true` in Public Visitor Mode whenever voice replication is ready.
+ */
+export function resolveEffectiveUseVoiceSample(
+  selectedUseVoiceSample: boolean,
+  publicVisitorMode: boolean,
+  voiceReplicationReady?: boolean,
+): boolean {
+  if (publicVisitorMode) {
+    return voiceReplicationReady !== false;
+  }
+  return selectedUseVoiceSample;
+}
+
+export function formatHeaderSubtitle(
+  engine: AvatarEngine,
+  publicVisitorMode: boolean,
+): string {
+  if (publicVisitorMode) {
+    return 'GEMINI 4 LIVE · LIVE AVATAR';
+  }
+  return `GEMINI 4 LIVE · ${formatAvatarEngineShortTag(engine)}`;
+}
+
+export interface VoiceFooterLabelOptions {
+  publicVisitorMode: boolean;
+  useVoiceSample: boolean;
+  voiceReplicationReady: boolean;
+  activeVoiceMode: VoiceMode;
+  selectedVoiceId: string;
+  personaName?: string;
+}
+
+export function formatVoiceFooterLabel(
+  opts: VoiceFooterLabelOptions,
+): { label: string; lit: boolean } {
+  const isClonedActive =
+    (opts.useVoiceSample && opts.voiceReplicationReady) ||
+    opts.activeVoiceMode === 'voice-sample' ||
+    opts.selectedVoiceId.startsWith('replicated:');
+
+  if (opts.publicVisitorMode) {
+    if (isClonedActive) {
+      const firstName = (opts.personaName ?? 'Evan').trim().split(/\s+/)[0] || 'Evan';
+      return { label: `✦ ${firstName}'s Voice`, lit: true };
+    }
+    return { label: opts.selectedVoiceId, lit: false };
+  }
+
+  if (isClonedActive) {
+    return { label: '✦ Cloned Voice', lit: true };
+  }
+  return { label: opts.selectedVoiceId, lit: false };
 }
 
 /**

@@ -29,7 +29,6 @@ import { LiveAudioEngine, type MicTelemetry } from './audio/liveAudioEngine';
 import { AnamAvatarEngine } from './avatar/engines/anamEngine';
 import {
   formatAvatarEngineLabel,
-  formatAvatarEngineShortTag,
   shouldMuteLocalSpeaker,
 } from './avatar/engines/engineState';
 import {
@@ -45,7 +44,12 @@ import {
 import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { TranscriptDrawer, type TranscriptItem } from './components/TranscriptDrawer';
 import {
+  DEFAULT_USE_VOICE_SAMPLE,
+  formatHeaderSubtitle,
+  formatVoiceFooterLabel,
+  getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
+  resolveEffectiveUseVoiceSample,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
@@ -94,7 +98,7 @@ export function App() {
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>('Charon');
   const [activeVoiceMode, setActiveVoiceMode] = useState<VoiceMode>('preset-voice');
   const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<ThinkingLevel>('minimal');
-  const [useVoiceSample, setUseVoiceSample] = useState<boolean>(false);
+  const [useVoiceSample, setUseVoiceSample] = useState<boolean>(DEFAULT_USE_VOICE_SAMPLE);
 
   const [sessionState, setSessionState] = useState<SessionState>('idle');
   const [sessionActive, setSessionActive] = useState<boolean>(false);
@@ -183,14 +187,22 @@ export function App() {
         if (p.engines?.['google-live-avatar']?.defaultAvatarName) {
           setGoogleAvatarName(p.engines['google-live-avatar'].defaultAvatarName);
         }
-        if (p.voiceId) setSelectedVoiceId(p.voiceId);
+        if (p.voiceId && !p.voiceId.startsWith('replicated:')) {
+          setSelectedVoiceId(p.voiceId);
+        }
         setSelectedThinkingLevel(p.thinkingLevel);
-        setUseVoiceSample(p.voiceReplicationReady);
+        setUseVoiceSample(Boolean(p.voiceReplicationReady));
+      } else if (p.publicVisitorMode) {
+        setUseVoiceSample(Boolean(p.voiceReplicationReady));
       }
     } catch {
+      const isLocal =
+        window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       setErrorBanner({
         code: 'BACKEND_UNREACHABLE',
-        message: 'Cannot reach local voice server on port 3001. Run `npm run dev` from the repository root.',
+        message: isLocal
+          ? 'Cannot reach local voice server on port 3001. Run `npm run dev` from the repository root.'
+          : 'Cannot reach the live voice service right now. Please refresh in a moment.',
       });
     }
   }, []);
@@ -198,6 +210,16 @@ export function App() {
   useEffect(() => {
     void refreshMetadata();
   }, [refreshMetadata]);
+
+  const publicVisitorMode = Boolean(persona?.publicVisitorMode ?? health?.publicVisitorMode);
+  const uiPolicy = getVisitorModeUiPolicy(publicVisitorMode);
+
+  useEffect(() => {
+    if (publicVisitorMode) {
+      setCustomizeOpen(false);
+      setShowDiagnostics(false);
+    }
+  }, [publicVisitorMode]);
 
   // Keep local speaker muting strictly synchronized with Anam WebRTC streaming
   useEffect(() => {
@@ -492,7 +514,11 @@ export function App() {
         : {}),
       voiceId: selectedVoiceId,
       thinkingLevel: selectedThinkingLevel,
-      useVoiceSample,
+      useVoiceSample: resolveEffectiveUseVoiceSample(
+        useVoiceSample,
+        publicVisitorMode,
+        persona?.voiceReplicationReady,
+      ),
     });
   }, [
     anamAvatarIdOverride,
@@ -500,6 +526,8 @@ export function App() {
     googleAvatarMode,
     googleAvatarName,
     handleServerMessage,
+    persona?.voiceReplicationReady,
+    publicVisitorMode,
     selectedAvatarEngine,
     selectedThinkingLevel,
     selectedVoiceId,
@@ -576,6 +604,14 @@ export function App() {
 
   const missingGeminiKey = health !== null && !health.geminiConfigured;
   const activeEngines = persona?.engines ?? health?.engines ?? null;
+  const voiceFooter = formatVoiceFooterLabel({
+    publicVisitorMode,
+    useVoiceSample,
+    voiceReplicationReady: Boolean(persona?.voiceReplicationReady ?? health?.voiceReplicationReady),
+    activeVoiceMode,
+    selectedVoiceId,
+    personaName: persona?.name ?? health?.personaName,
+  });
 
   const renderRigFooterValue = () => {
     if (selectedAvatarEngine === 'anam') {
@@ -607,28 +643,30 @@ export function App() {
           </span>
           <div>
             <h1 className="brand-title">{persona?.name ?? 'Evan Grenda'}</h1>
-            <p className="brand-subtitle">
-              GEMINI 4 LIVE · {formatAvatarEngineShortTag(selectedAvatarEngine)}
+            <p className="brand-subtitle" data-testid="header-subtitle">
+              {formatHeaderSubtitle(selectedAvatarEngine, publicVisitorMode)}
             </p>
           </div>
         </div>
 
         <nav className="top-actions" aria-label="Workspace controls">
-          <button
-            type="button"
-            className={`wire-btn${showDiagnostics ? ' active' : ''}`}
-            onClick={() => setShowDiagnostics((v) => !v)}
-            disabled={selectedAvatarEngine !== 'local-webgl'}
-            title={
-              selectedAvatarEngine === 'local-webgl'
-                ? 'Toggle facial landmark mesh & lip-sync inspection overlay'
-                : 'Facial landmark overlay applies to Local WebGL engine'
-            }
-            data-testid="toggle-mesh-btn"
-          >
-            <Activity size={14} />
-            <span className="btn-text">Mesh</span>
-          </button>
+          {uiPolicy.showMeshToggle && (
+            <button
+              type="button"
+              className={`wire-btn${showDiagnostics ? ' active' : ''}`}
+              onClick={() => setShowDiagnostics((v) => !v)}
+              disabled={selectedAvatarEngine !== 'local-webgl'}
+              title={
+                selectedAvatarEngine === 'local-webgl'
+                  ? 'Toggle facial landmark mesh & lip-sync inspection overlay'
+                  : 'Facial landmark overlay applies to Local WebGL engine'
+              }
+              data-testid="toggle-mesh-btn"
+            >
+              <Activity size={14} />
+              <span className="btn-text">Mesh</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -641,15 +679,17 @@ export function App() {
             {transcript.length > 0 && <span className="badge-dot" aria-hidden="true" />}
           </button>
 
-          <button
-            type="button"
-            className={`wire-btn${customizeOpen ? ' active' : ''}`}
-            onClick={() => setCustomizeOpen(true)}
-            data-testid="open-customize-btn"
-          >
-            <SlidersHorizontal size={14} />
-            <span className="btn-text">Customize</span>
-          </button>
+          {uiPolicy.showCustomizeControls && (
+            <button
+              type="button"
+              className={`wire-btn${customizeOpen ? ' active' : ''}`}
+              onClick={() => setCustomizeOpen(true)}
+              data-testid="open-customize-btn"
+            >
+              <SlidersHorizontal size={14} />
+              <span className="btn-text">Customize</span>
+            </button>
+          )}
         </nav>
       </header>
 
@@ -658,6 +698,7 @@ export function App() {
         <AvatarStage
           avatarUrl={avatarUrl}
           avatarEngine={selectedAvatarEngine}
+          publicVisitorMode={publicVisitorMode}
           engines={activeEngines}
           googleAvatarMode={googleAvatarMode}
           googleAvatarName={googleAvatarName}
@@ -693,7 +734,7 @@ export function App() {
         </div>
 
         {/* Calm Setup Notice if GEMINI_API_KEY is not configured */}
-        {missingGeminiKey && (
+        {missingGeminiKey && !publicVisitorMode && (
           <div className="notice-banner" role="note" data-testid="setup-banner">
             <AlertTriangle size={18} className="notice-icon" />
             <div>
@@ -863,30 +904,26 @@ export function App() {
             </span>
           </span>
 
-          <span className="telemetry-kv">
-            <span>RIG</span>
-            <span className="telemetry-val">{renderRigFooterValue()}</span>
-          </span>
+          {!publicVisitorMode && (
+            <span className="telemetry-kv">
+              <span>RIG</span>
+              <span className="telemetry-val">{renderRigFooterValue()}</span>
+            </span>
+          )}
 
-          <span className="telemetry-kv">
+          <span className="telemetry-kv" data-testid="footer-voice-badge">
             <span>VOICE</span>
-            <span
-              className={`telemetry-val${
-                useVoiceSample && (persona?.voiceReplicationReady || activeVoiceMode === 'voice-sample')
-                  ? ' lit'
-                  : ''
-              }`}
-            >
-              {useVoiceSample && (persona?.voiceReplicationReady || activeVoiceMode === 'voice-sample')
-                ? '✦ Cloned Voice'
-                : selectedVoiceId}
+            <span className={`telemetry-val${voiceFooter.lit ? ' lit' : ''}`}>
+              {voiceFooter.label}
             </span>
           </span>
 
-          <span className="telemetry-kv">
-            <span>THINKING</span>
-            <span className="telemetry-val">{selectedThinkingLevel}</span>
-          </span>
+          {!publicVisitorMode && (
+            <span className="telemetry-kv">
+              <span>THINKING</span>
+              <span className="telemetry-val">{selectedThinkingLevel}</span>
+            </span>
+          )}
         </div>
 
         <div className="telemetry-group">
@@ -909,37 +946,39 @@ export function App() {
         </div>
       </footer>
 
-      {/* Slide-Over Customization Drawer */}
-      <CustomizeDrawer
-        open={customizeOpen}
-        onClose={() => setCustomizeOpen(false)}
-        persona={persona}
-        engines={activeEngines}
-        selectedAvatarEngine={selectedAvatarEngine}
-        activeModel={activeModel}
-        googleAvatarMode={googleAvatarMode}
-        googleAvatarName={googleAvatarName}
-        anamAvatarIdOverride={anamAvatarIdOverride}
-        selectedVoiceId={selectedVoiceId}
-        selectedThinkingLevel={selectedThinkingLevel}
-        useVoiceSample={useVoiceSample}
-        sessionActive={sessionActive}
-        onAvatarEngineChange={handleSelectAvatarEngine}
-        onGoogleAvatarModeChange={setGoogleAvatarMode}
-        onGoogleAvatarNameChange={setGoogleAvatarName}
-        onAnamAvatarIdOverrideChange={setAnamAvatarIdOverride}
-        onVoiceChange={setSelectedVoiceId}
-        onThinkingLevelChange={setSelectedThinkingLevel}
-        onUseVoiceSampleChange={setUseVoiceSample}
-        onAvatarUpdated={(url) => setAvatarUrl(url)}
-        onPersonaRefresh={refreshMetadata}
-        onReconnectSession={() => {
-          stopConversation();
-          window.setTimeout(() => {
-            void startConversation();
-          }, 120);
-        }}
-      />
+      {/* Slide-Over Customization Drawer (local dev only — omitted in Public Visitor Mode) */}
+      {uiPolicy.showCustomizeControls && (
+        <CustomizeDrawer
+          open={customizeOpen}
+          onClose={() => setCustomizeOpen(false)}
+          persona={persona}
+          engines={activeEngines}
+          selectedAvatarEngine={selectedAvatarEngine}
+          activeModel={activeModel}
+          googleAvatarMode={googleAvatarMode}
+          googleAvatarName={googleAvatarName}
+          anamAvatarIdOverride={anamAvatarIdOverride}
+          selectedVoiceId={selectedVoiceId}
+          selectedThinkingLevel={selectedThinkingLevel}
+          useVoiceSample={useVoiceSample}
+          sessionActive={sessionActive}
+          onAvatarEngineChange={handleSelectAvatarEngine}
+          onGoogleAvatarModeChange={setGoogleAvatarMode}
+          onGoogleAvatarNameChange={setGoogleAvatarName}
+          onAnamAvatarIdOverrideChange={setAnamAvatarIdOverride}
+          onVoiceChange={setSelectedVoiceId}
+          onThinkingLevelChange={setSelectedThinkingLevel}
+          onUseVoiceSampleChange={setUseVoiceSample}
+          onAvatarUpdated={(url) => setAvatarUrl(url)}
+          onPersonaRefresh={refreshMetadata}
+          onReconnectSession={() => {
+            stopConversation();
+            window.setTimeout(() => {
+              void startConversation();
+            }, 120);
+          }}
+        />
+      )}
 
       {/* Compact Live Transcript Drawer */}
       <TranscriptDrawer

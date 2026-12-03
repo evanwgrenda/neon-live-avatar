@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { buildLiveWebSocketUrl } from '../api/liveSession';
 import type { TranscriptItem } from '../components/TranscriptDrawer';
 import {
+  DEFAULT_USE_VOICE_SAMPLE,
+  formatHeaderSubtitle,
+  formatVoiceFooterLabel,
+  getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
+  resolveEffectiveUseVoiceSample,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
@@ -15,7 +21,7 @@ function makeMetaFactory() {
   };
 }
 
-describe('sessionUiState helpers (transcript, interrupt telemetry, error banner)', () => {
+describe('sessionUiState helpers (transcript, interrupt telemetry, error banner, visitor mode)', () => {
   it('merges streaming chunks and deduplicates identical consecutive finalized entries', () => {
     const nextMeta = makeMetaFactory();
     let list: TranscriptItem[] = [];
@@ -86,5 +92,79 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner)
     expect(isFatalSessionErrorCode('VOICE_CONSENT_VERIFICATION_FAILED')).toBe(true);
     expect(isFatalSessionErrorCode('GEMINI_DISCONNECTED')).toBe(true);
     expect(isFatalSessionErrorCode('TEXT_SEND_FAILED')).toBe(false);
+  });
+
+  it('defaults useVoiceSample to true and locks Public Visitor Mode UI & voice labels cleanly', () => {
+    // Eliminates startup race before /api/persona resolves
+    expect(DEFAULT_USE_VOICE_SAMPLE).toBe(true);
+    expect(resolveEffectiveUseVoiceSample(DEFAULT_USE_VOICE_SAMPLE, false, undefined)).toBe(true);
+    expect(resolveEffectiveUseVoiceSample(false, true, true)).toBe(true);
+    expect(resolveEffectiveUseVoiceSample(false, true, undefined)).toBe(true);
+    expect(resolveEffectiveUseVoiceSample(false, true, false)).toBe(false);
+    expect(resolveEffectiveUseVoiceSample(false, false, true)).toBe(false);
+
+    // Public Visitor Mode hides Customize, Mesh, and local setup switches
+    expect(getVisitorModeUiPolicy(true)).toEqual({
+      showCustomizeControls: false,
+      showMeshToggle: false,
+      showEngineSetupControls: false,
+    });
+    expect(getVisitorModeUiPolicy(false)).toEqual({
+      showCustomizeControls: true,
+      showMeshToggle: true,
+      showEngineSetupControls: true,
+    });
+
+    // Clean visitor header subtitle & friendly voice footer label (never raw replicated:voice.wav)
+    expect(formatHeaderSubtitle('anam', true)).toBe('GEMINI 4 LIVE · LIVE AVATAR');
+    expect(formatHeaderSubtitle('anam', false)).toBe('GEMINI 4 LIVE · ANAM WEBRTC');
+
+    expect(
+      formatVoiceFooterLabel({
+        publicVisitorMode: true,
+        useVoiceSample: true,
+        voiceReplicationReady: true,
+        activeVoiceMode: 'voice-sample',
+        selectedVoiceId: 'replicated:voice.wav',
+        personaName: 'Evan Grenda',
+      }),
+    ).toEqual({ label: "✦ Evan's Voice", lit: true });
+
+    expect(
+      formatVoiceFooterLabel({
+        publicVisitorMode: false,
+        useVoiceSample: true,
+        voiceReplicationReady: true,
+        activeVoiceMode: 'voice-sample',
+        selectedVoiceId: 'Charon',
+        personaName: 'Evan Grenda',
+      }),
+    ).toEqual({ label: '✦ Cloned Voice', lit: true });
+
+    expect(
+      formatVoiceFooterLabel({
+        publicVisitorMode: false,
+        useVoiceSample: false,
+        voiceReplicationReady: true,
+        activeVoiceMode: 'preset-voice',
+        selectedVoiceId: 'Charon',
+        personaName: 'Evan Grenda',
+      }),
+    ).toEqual({ label: 'Charon', lit: false });
+  });
+
+  it('builds wss:// production WebSocket URLs on HTTPS hosts with zero hardcoded localhost', () => {
+    expect(buildLiveWebSocketUrl({ protocol: 'https:', host: 'avatar.grenda.ai' })).toBe(
+      'wss://avatar.grenda.ai/ws/live',
+    );
+    expect(
+      buildLiveWebSocketUrl({
+        protocol: 'https:',
+        host: 'neon-live-avatar-12345.us-west1.run.app',
+      }),
+    ).toBe('wss://neon-live-avatar-12345.us-west1.run.app/ws/live');
+    expect(buildLiveWebSocketUrl({ protocol: 'http:', host: 'localhost:5173' })).toBe(
+      'ws://localhost:5173/ws/live',
+    );
   });
 });

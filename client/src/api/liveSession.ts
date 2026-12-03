@@ -12,6 +12,13 @@ export interface LiveSessionHandlers {
   onAudioChunk: (pcm24kInt16: ArrayBuffer, receivedAtMs: number) => void;
 }
 
+export function buildLiveWebSocketUrl(
+  locationLike: Pick<Location, 'protocol' | 'host'> = window.location,
+): string {
+  const protocol = locationLike.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${locationLike.host}/ws/live`;
+}
+
 export class LiveSessionClient {
   private ws: WebSocket | null = null;
   private readonly handlers: LiveSessionHandlers;
@@ -27,8 +34,7 @@ export class LiveSessionClient {
   public connect(config?: SessionStartConfig): void {
     this.disconnect(false);
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws/live`;
+    const url = buildLiveWebSocketUrl(window.location);
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
