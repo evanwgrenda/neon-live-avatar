@@ -12,7 +12,7 @@ const project = process.env.GCP_PROJECT_ID || 'neon-christmas-2026';
 const region = process.env.CLOUD_RUN_REGION || 'us-west1';
 const service = process.env.CLOUD_RUN_SERVICE || 'neon-live-avatar';
 const bucket = process.env.AVATAR_GCS_BUCKET || 'neon-christmas-2026-private-avatar';
-const anamAvatarId = process.env.ANAM_AVATAR_ID || 'f08f0e7d-7a70-47c3-94d2-518e340470ae';
+const anamAvatarId = process.env.ANAM_AVATAR_ID || '73a0ad14-cb14-41ba-a2cb-0211486e9cb2';
 const replicatedVoiceId = (process.env.GEMINI_REPLICATED_VOICE_ID || '').trim();
 
 const envVars = [
