@@ -8,6 +8,7 @@ import type {
   ConsentUploadResponse,
   HealthResponse,
   PersonaResponse,
+  VoiceEnrollResponse,
   VoiceResetResponse,
   VoiceUploadResponse,
 } from '../../../shared/protocol';
@@ -105,6 +106,13 @@ export async function resetConsentClip(): Promise<ConsentResetResponse> {
     method: 'DELETE',
   });
   return parseJsonResponse<ConsentResetResponse>(res);
+}
+
+export async function enrollReplicatedVoice(): Promise<VoiceEnrollResponse> {
+  const res = await fetch('/api/voice/enroll', {
+    method: 'POST',
+  });
+  return parseJsonResponse<VoiceEnrollResponse>(res);
 }
 
 export async function requestAnamSessionToken(

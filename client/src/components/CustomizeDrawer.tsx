@@ -19,6 +19,7 @@ import {
   type WavFormatInfo,
 } from '../../../shared/protocol';
 import {
+  enrollReplicatedVoice,
   resetAvatar,
   resetConsentClip,
   resetVoiceSample,
@@ -116,6 +117,8 @@ export function CustomizeDrawer({
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
+  const [enrollingVoice, setEnrollingVoice] = useState(false);
+  const [latestEnrollmentError, setLatestEnrollmentError] = useState<string | null>(null);
   const [recordingTarget, setRecordingTarget] = useState<'voice' | 'consent' | null>(null);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [recordLevel, setRecordLevel] = useState(0);
@@ -223,9 +226,18 @@ export function CustomizeDrawer({
     durationSec: number,
     viaRecorder: boolean,
   ) => {
+    const willAutoEnroll =
+      target === 'voice' ? Boolean(persona?.hasConsentClip) : Boolean(persona?.hasVoiceSample);
+
     if (target === 'voice') setVoiceBusy(true);
     else setConsentBusy(true);
-    setFeedback(null);
+    if (willAutoEnroll) setEnrollingVoice(true);
+    setLatestEnrollmentError(null);
+    setFeedback(
+      willAutoEnroll
+        ? { text: 'Verifying consent & minting cloned voice ID…' }
+        : null,
+    );
 
     try {
       if (target === 'voice') {
@@ -238,13 +250,25 @@ export function CustomizeDrawer({
         }
         if (res.voiceReplicationReady) {
           onUseVoiceSampleChange(true);
+          setLatestEnrollmentError(null);
+        } else if (res.voiceEnrollmentError) {
+          setLatestEnrollmentError(res.voiceEnrollmentError);
         }
         await onPersonaRefresh();
-        setFeedback({
-          text: res.voiceReplicationReady
-            ? `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV). Native Voice Replication is armed!`
-            : `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 2 consent clip.`,
-        });
+        if (res.replicatedVoiceId) {
+          setFeedback({
+            text: `✦ Verified Cloned Voice minted (${res.replicatedVoiceId}). Ready for Gemini 4 Live!`,
+          });
+        } else if (res.voiceEnrollmentError) {
+          setFeedback({
+            text: `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV), but voice verification needs attention: ${res.voiceEnrollmentError}`,
+            isError: true,
+          });
+        } else {
+          setFeedback({
+            text: `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 2 consent clip.`,
+          });
+        }
       } else {
         const res = await uploadConsentFile(clipFile);
         setPreviewBlob('consent', clipBlob);
@@ -253,13 +277,25 @@ export function CustomizeDrawer({
         }
         if (res.voiceReplicationReady) {
           onUseVoiceSampleChange(true);
+          setLatestEnrollmentError(null);
+        } else if (res.voiceEnrollmentError) {
+          setLatestEnrollmentError(res.voiceEnrollmentError);
         }
         await onPersonaRefresh();
-        setFeedback({
-          text: res.voiceReplicationReady
-            ? `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV). Native Voice Replication is armed!`
-            : `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 1 voice sample.`,
-        });
+        if (res.replicatedVoiceId) {
+          setFeedback({
+            text: `✦ Verified Cloned Voice minted (${res.replicatedVoiceId}). Ready for Gemini 4 Live!`,
+          });
+        } else if (res.voiceEnrollmentError) {
+          setFeedback({
+            text: `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV), but verification failed: ${res.voiceEnrollmentError}`,
+            isError: true,
+          });
+        } else {
+          setFeedback({
+            text: `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 1 voice sample.`,
+          });
+        }
       }
     } catch (err) {
       setFeedback({
@@ -272,6 +308,37 @@ export function CustomizeDrawer({
     } finally {
       if (target === 'voice') setVoiceBusy(false);
       else setConsentBusy(false);
+      setEnrollingVoice(false);
+    }
+  };
+
+  const handleRetryEnrollment = async () => {
+    setEnrollingVoice(true);
+    setLatestEnrollmentError(null);
+    setFeedback({ text: 'Verifying consent & minting cloned voice ID…' });
+    try {
+      const res = await enrollReplicatedVoice();
+      if (res.voiceReplicationReady && res.replicatedVoiceId) {
+        onUseVoiceSampleChange(true);
+        setLatestEnrollmentError(null);
+        await onPersonaRefresh();
+        setFeedback({
+          text: `✦ Verified Cloned Voice minted (${res.replicatedVoiceId}). Ready for Gemini 4 Live!`,
+        });
+      } else {
+        const errMsg =
+          res.voiceEnrollmentError ?? 'Consent verification did not return a cloned voice ID.';
+        setLatestEnrollmentError(errMsg);
+        await onPersonaRefresh();
+        setFeedback({ text: errMsg, isError: true });
+      }
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Unable to verify consent and enroll cloned voice.';
+      setLatestEnrollmentError(errMsg);
+      setFeedback({ text: errMsg, isError: true });
+    } finally {
+      setEnrollingVoice(false);
     }
   };
 
@@ -363,6 +430,7 @@ export function CustomizeDrawer({
     try {
       await resetVoiceSample();
       setPreviewBlob('voice', null);
+      setLatestEnrollmentError(null);
       onUseVoiceSampleChange(false);
       await onPersonaRefresh();
       setFeedback({ text: 'Voice sample cleared; using Gemini Live preset voice.' });
@@ -382,6 +450,7 @@ export function CustomizeDrawer({
     try {
       await resetConsentClip();
       setPreviewBlob('consent', null);
+      setLatestEnrollmentError(null);
       onUseVoiceSampleChange(false);
       await onPersonaRefresh();
       setFeedback({ text: 'Verbal consent clip cleared.' });
@@ -404,6 +473,10 @@ export function CustomizeDrawer({
 
   const clipStepCount =
     (persona?.hasVoiceSample ? 1 : 0) + (persona?.hasConsentClip ? 1 : 0);
+  const replicatedVoiceId = persona?.replicatedVoiceId ?? null;
+  const activeEnrollmentError = replicatedVoiceId
+    ? null
+    : (latestEnrollmentError ?? persona?.voiceEnrollmentError ?? null);
 
   return (
     <>
@@ -680,19 +753,79 @@ export function CustomizeDrawer({
               <div className="voice-studio-header">
                 <span className="voice-studio-title">Native Gemini Voice Cloning Studio</span>
                 <span
-                  className={`voice-status-badge${persona?.voiceReplicationReady ? ' armed' : ''}`}
+                  className={`voice-status-badge${replicatedVoiceId || persona?.voiceReplicationReady ? ' armed' : ''}`}
                   data-testid="voice-replication-badge"
                 >
-                  {persona?.voiceReplicationReady
-                    ? '✦ Native Voice Replication Armed'
-                    : `✧ ${clipStepCount}/2 Clips Saved`}
+                  {enrollingVoice
+                    ? '✦ Verifying Consent…'
+                    : replicatedVoiceId || persona?.voiceReplicationReady
+                      ? '✦ Verified Cloned Voice'
+                      : `✧ ${clipStepCount}/2 Clips Saved`}
                 </span>
               </div>
 
               <p className="inline-note">
                 Record directly in your browser or upload any audio clip — auto-encoded to exact{' '}
-                <span className="notice-code">24kHz 16-bit mono WAV</span> for Gemini 4 Live.
+                <span className="notice-code">24kHz 16-bit mono WAV</span> and verified via Gemini
+                Voices API.
               </p>
+
+              {enrollingVoice && (
+                <div className="inline-feedback" data-testid="voice-enrolling-status">
+                  ✦ Verifying consent &amp; minting cloned voice ID…
+                </div>
+              )}
+
+              {replicatedVoiceId && !enrollingVoice && (
+                <div className="inline-feedback" data-testid="replicated-voice-id">
+                  ✦ Verified Cloned Voice · <span className="notice-code">{replicatedVoiceId}</span>
+                </div>
+              )}
+
+              {activeEnrollmentError && !enrollingVoice && (
+                <div
+                  className="inline-feedback error"
+                  style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
+                  data-testid="voice-enrollment-error"
+                >
+                  <span>{activeEnrollmentError}</span>
+                  {persona?.hasVoiceSample && persona?.hasConsentClip && (
+                    <div>
+                      <button
+                        type="button"
+                        className="wire-btn active"
+                        style={{ padding: '5px 11px', fontSize: '11.5px' }}
+                        onClick={() => void handleRetryEnrollment()}
+                        disabled={enrollingVoice || voiceBusy || consentBusy}
+                        data-testid="retry-voice-enroll-btn"
+                      >
+                        <RotateCcw size={12} />
+                        <span>Retry Verification</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!replicatedVoiceId &&
+                !activeEnrollmentError &&
+                !enrollingVoice &&
+                persona?.hasVoiceSample &&
+                persona?.hasConsentClip && (
+                  <div>
+                    <button
+                      type="button"
+                      className="wire-btn active"
+                      style={{ padding: '6px 12px', fontSize: '12px' }}
+                      onClick={() => void handleRetryEnrollment()}
+                      disabled={voiceBusy || consentBusy}
+                      data-testid="retry-voice-enroll-btn"
+                    >
+                      <Sparkles size={12} />
+                      <span>Verify Consent &amp; Mint Voice ID</span>
+                    </button>
+                  </div>
+                )}
 
               {/* Step 1: Voice Sample (10-30s) */}
               <div className="voice-step-card" data-testid="voice-step-sample">

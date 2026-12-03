@@ -187,7 +187,11 @@ export function App() {
         if (p.engines?.['google-live-avatar']?.defaultAvatarName) {
           setGoogleAvatarName(p.engines['google-live-avatar'].defaultAvatarName);
         }
-        if (p.voiceId && !p.voiceId.startsWith('replicated:')) {
+        if (
+          p.voiceId &&
+          !p.voiceId.startsWith('replicated:') &&
+          !p.voiceId.startsWith('voice_')
+        ) {
           setSelectedVoiceId(p.voiceId);
         }
         setSelectedThinkingLevel(p.thinkingLevel);
@@ -608,6 +612,7 @@ export function App() {
     publicVisitorMode,
     useVoiceSample,
     voiceReplicationReady: Boolean(persona?.voiceReplicationReady ?? health?.voiceReplicationReady),
+    replicatedVoiceId: persona?.replicatedVoiceId ?? health?.replicatedVoiceId,
     activeVoiceMode,
     selectedVoiceId,
     personaName: persona?.name ?? health?.personaName,

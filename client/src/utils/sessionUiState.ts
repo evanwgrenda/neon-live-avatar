@@ -58,6 +58,7 @@ export interface VoiceFooterLabelOptions {
   publicVisitorMode: boolean;
   useVoiceSample: boolean;
   voiceReplicationReady: boolean;
+  replicatedVoiceId?: string | null;
   activeVoiceMode: VoiceMode;
   selectedVoiceId: string;
   personaName?: string;
@@ -67,9 +68,10 @@ export function formatVoiceFooterLabel(
   opts: VoiceFooterLabelOptions,
 ): { label: string; lit: boolean } {
   const isClonedActive =
-    (opts.useVoiceSample && opts.voiceReplicationReady) ||
+    (opts.useVoiceSample && (opts.voiceReplicationReady || Boolean(opts.replicatedVoiceId))) ||
     opts.activeVoiceMode === 'voice-sample' ||
-    opts.selectedVoiceId.startsWith('replicated:');
+    opts.selectedVoiceId.startsWith('replicated:') ||
+    opts.selectedVoiceId.startsWith('voice_');
 
   if (opts.publicVisitorMode) {
     if (isClonedActive) {
