@@ -133,7 +133,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   const config = options.config ?? loadConfig();
   const secretCache = new SecretCache();
   let apiKeySource: ApiKeySource = config.geminiApiKey ? 'env' : 'none';
-  const knowledgeStore = options.knowledgeStore ?? new KnowledgeStore(config.knowledgeBasePath);
+  const knowledgeStore =
+    options.knowledgeStore ??
+    new KnowledgeStore(config.knowledgeBasePath, config.personaDirectivesPath);
   const mediaStore =
     options.mediaStore ??
     new MediaStore({

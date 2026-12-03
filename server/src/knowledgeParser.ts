@@ -53,6 +53,8 @@ export interface ParsedPersonaKnowledge {
   interests: string[];
   links: LinkItem[];
   extraFacts: string[];
+  personaDirectives?: string;
+  directivesSource?: string;
   knowledgeSource: string;
   factCount: number;
   parsedAt: string;
@@ -1043,23 +1045,43 @@ export function loadKnowledgeBase(targetPath: string): ParsedPersonaKnowledge {
   throw new Error(`Unsupported knowledge base path type: ${absPath}`);
 }
 
+export function loadPersonaDirectives(directivesPath?: string): {
+  personaDirectives?: string;
+  directivesSource?: string;
+} {
+  const rawPath = (directivesPath ?? '').trim();
+  if (!rawPath) return {};
+  const absPath = path.resolve(rawPath);
+  if (!fs.existsSync(absPath)) return {};
+  const stat = fs.statSync(absPath);
+  if (!stat.isFile()) return {};
+  const content = fs.readFileSync(absPath, 'utf8').trim();
+  if (!content) return {};
+  return {
+    personaDirectives: content,
+    directivesSource: absPath,
+  };
+}
+
 export class KnowledgeStore {
   private readonly targetPath: string;
+  private readonly directivesPath: string;
   private cached: ParsedPersonaKnowledge | null = null;
   private cachedSignature = '';
 
-  constructor(targetPath: string) {
+  constructor(targetPath: string, directivesPath = '') {
     this.targetPath = path.resolve(targetPath);
+    this.directivesPath = directivesPath.trim() ? path.resolve(directivesPath) : '';
   }
 
-  private computeSignature(): string {
-    if (!fs.existsSync(this.targetPath)) return 'missing';
-    const stat = fs.statSync(this.targetPath);
+  private computePathSignature(target: string): string {
+    if (!target || !fs.existsSync(target)) return 'missing';
+    const stat = fs.statSync(target);
     if (stat.isFile()) {
       return `${stat.mtimeMs}:${stat.size}`;
     }
     if (stat.isDirectory()) {
-      const files = collectFilesInDir(this.targetPath);
+      const files = collectFilesInDir(target);
       return files
         .map((f) => {
           const st = fs.statSync(f);
@@ -1070,17 +1092,32 @@ export class KnowledgeStore {
     return 'unknown';
   }
 
+  private computeSignature(): string {
+    const kbSig = this.computePathSignature(this.targetPath);
+    const dirSig = this.directivesPath ? this.computePathSignature(this.directivesPath) : 'none';
+    return `${kbSig}||${dirSig}`;
+  }
+
+  private loadCombined(): ParsedPersonaKnowledge {
+    const base = loadKnowledgeBase(this.targetPath);
+    const directives = loadPersonaDirectives(this.directivesPath);
+    return {
+      ...base,
+      ...directives,
+    };
+  }
+
   get(): ParsedPersonaKnowledge {
     const sig = this.computeSignature();
     if (!this.cached || sig !== this.cachedSignature) {
-      this.cached = loadKnowledgeBase(this.targetPath);
+      this.cached = this.loadCombined();
       this.cachedSignature = sig;
     }
     return this.cached;
   }
 
   reload(): ParsedPersonaKnowledge {
-    this.cached = loadKnowledgeBase(this.targetPath);
+    this.cached = this.loadCombined();
     this.cachedSignature = this.computeSignature();
     return this.cached;
   }

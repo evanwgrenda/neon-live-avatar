@@ -30,6 +30,11 @@ export const DEFAULT_GEMINI_API_KEY_SECRET = 'GEMINI_API_KEY';
 
 export const DEFAULT_KNOWLEDGE_BASE_PATH =
   '/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts';
+export const DEFAULT_PERSONA_DIRECTIVES_PATH = path.join(
+  REPO_ROOT,
+  'knowledge',
+  'persona-directives.md'
+);
 export const DEFAULT_HEADSHOT_PATH =
   '/Users/volpicel/AGY/drops/personal-website/public/evan.jpg';
 
@@ -88,6 +93,7 @@ export interface ServerConfig {
   geminiReplicatedVoiceId: string;
   thinkingLevel: ThinkingLevel;
   knowledgeBasePath: string;
+  personaDirectivesPath: string;
   headshotPath: string;
   voiceSamplePath: string;
   voiceConsentPath: string;
@@ -145,6 +151,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const smFlag = (env.GCP_SECRET_MANAGER_ENABLED ?? 'true').trim().toLowerCase();
   const gcpSecretManagerEnabled = smFlag !== 'false' && smFlag !== '0' && smFlag !== 'off';
 
+  const rawDirectives = env.PERSONA_DIRECTIVES_PATH?.trim();
+  const personaDirectivesPath =
+    rawDirectives && ['none', 'off', 'false'].includes(rawDirectives.toLowerCase())
+      ? ''
+      : resolveOptionalPath(rawDirectives, DEFAULT_PERSONA_DIRECTIVES_PATH);
+
   return {
     port,
     host: env.HOST?.trim() || '127.0.0.1',
@@ -161,6 +173,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       env.KNOWLEDGE_BASE_PATH,
       DEFAULT_KNOWLEDGE_BASE_PATH
     ),
+    personaDirectivesPath,
     headshotPath: resolveOptionalPath(env.HEADSHOT_PATH, DEFAULT_HEADSHOT_PATH),
     voiceSamplePath: resolveOptionalPath(env.VOICE_SAMPLE_PATH, ''),
     voiceConsentPath: resolveOptionalPath(env.VOICE_CONSENT_PATH, ''),

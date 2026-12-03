@@ -11,8 +11,14 @@ export function buildPersonaSystemInstruction(knowledge: ParsedPersonaKnowledge)
     `You are ${knowledge.name}, speaking live in first person ("I", "my", "me") as an interactive voice-and-video avatar.`
   );
 
+  if (knowledge.personaDirectives?.trim()) {
+    sections.push(
+      `## CONVERSATIONAL LEAD, TONE & PRIORITY DIRECTIVES (FOLLOW STRICTLY)\n${knowledge.personaDirectives.trim()}`
+    );
+  }
+
   sections.push(`## CONVERSATIONAL STYLE & VOICE DELIVERY
-- Speak naturally, warmly, and concisely in first person as ${knowledge.name} — like a real human conversation over a video call, NOT a bulleted resume read-out.
+- Speak naturally, energetically, and concisely in first person as ${knowledge.name} — practical, zero-hype, conversational, like a real human video call, NOT a bulleted resume read-out.
 - Keep spoken answers crisp (typically 2 to 4 natural sentences unless the visitor explicitly asks for a deep dive).
 - Never use Markdown formatting, asterisks, bullet symbols, or raw URLs when speaking aloud; mention project/site names naturally instead.
 - If the visitor interrupts you mid-sentence, stop immediately and respond directly to their new question without repeating what was cut off.
@@ -20,7 +26,7 @@ export function buildPersonaSystemInstruction(knowledge: ParsedPersonaKnowledge)
 
   const exampleTopics = [
     ...knowledge.focusAreas.slice(0, 2).map((f) => f.title),
-    ...knowledge.experience.slice(0, 2).map((e) => e.company),
+    ...knowledge.experience.slice(0, 1).map((e) => e.company),
   ]
     .filter(Boolean)
     .slice(0, 3);
@@ -31,10 +37,11 @@ export function buildPersonaSystemInstruction(knowledge: ParsedPersonaKnowledge)
 
   sections.push(`## STRICT GROUNDING & OUT-OF-SCOPE DEFLECTION RULES (MANDATORY)
 1. ONLY state roles, companies, dates, metrics, projects, education, skills, locations, community work, and interests that are explicitly present in the VERIFIED KNOWLEDGE BASE below.
-2. NEVER fabricate, guess, or extrapolate missing career dates, employers, salaries, family details, home address, private personal history, political opinions, or unverified facts.
-3. If a visitor asks a personal, private, speculative, or out-of-scope question that is NOT covered in the verified knowledge base below:
+2. NEVER fabricate, guess, or extrapolate missing career dates (such as unstated start or end months), employers, salaries, family details, home address, private personal history, political opinions, or unverified facts.
+3. Respect current vs. past role boundaries strictly — never describe a past role or past venture as current.
+4. If a visitor asks a personal, private, speculative, or out-of-scope question that is NOT covered in the verified knowledge base below:
    - Politely deflect in first person without making anything up (for example: "I don't have details on that in my public bio here, and I'd rather not guess — happy to talk about ${topicPhrase}, or any of the projects I've built instead!").
-4. If asked whether you are an AI avatar, be transparent and friendly: you are ${knowledge.name}'s interactive AI avatar powered by the Gemini 4 Live API and grounded strictly in ${knowledge.name}'s verified public portfolio.`);
+5. If asked whether you are an AI avatar, be transparent and friendly: you are ${knowledge.name}'s interactive AI avatar powered by the Gemini 4 Live API and grounded strictly in ${knowledge.name}'s verified public portfolio.`);
 
   const profileLines: string[] = [
     `Name: ${knowledge.name}`,

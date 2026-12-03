@@ -102,6 +102,8 @@ describe('REST API endpoints & media uploads', () => {
     expect(personaRes.status).toBe(200);
     const persona = (await personaRes.json()) as PersonaResponse;
     expect(persona.name).toBe('Evan Grenda');
+    expect(persona.role).toContain('Google Cloud');
+    expect(persona.tagline).toContain('Neon Christmas');
     expect(persona.factCount).toBeGreaterThan(40);
     expect(persona.metrics.length).toBeGreaterThanOrEqual(4);
     expect(persona.availableVoices.length).toBeGreaterThanOrEqual(5);

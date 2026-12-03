@@ -27,7 +27,7 @@ async function runLiveTurn(
   events: ServerMessage[],
   audioChunks: Buffer[],
   prompt: string,
-  timeoutMs = 25000
+  timeoutMs = 45000
 ): Promise<{ transcript: string; audioBytes: number }> {
   const startEventIdx = events.length;
   const startAudioIdx = audioChunks.length;
@@ -49,6 +49,7 @@ async function runLiveTurn(
         )
         .map((e) => e.text)
         .join(' ')
+        .replace(/\s+/g, ' ')
         .trim();
       const audioBytes = audioChunks
         .slice(startAudioIdx)
@@ -58,11 +59,25 @@ async function runLiveTurn(
     await new Promise((r) => setTimeout(r, 100));
   }
 
-  throw new Error(`Timed out waiting for turn.complete for prompt: "${prompt}"`);
+  const partialTranscript = events
+    .slice(startEventIdx)
+    .filter(
+      (e): e is Extract<ServerMessage, { type: 'transcript.output' }> =>
+        e.type === 'transcript.output'
+    )
+    .map((e) => e.text)
+    .join(' ')
+    .trim();
+  const partialAudioBytes = audioChunks
+    .slice(startAudioIdx)
+    .reduce((acc, chunk) => acc + chunk.length, 0);
+  throw new Error(
+    `Timed out waiting for turn.complete for prompt: "${prompt}" (audioBytes=${partialAudioBytes}, partialTranscript="${partialTranscript}")`
+  );
 }
 
 describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => {
-  it('connects to real gemini-4-live, answers grounded resume questions with real PCM audio, and deflects out-of-scope personal questions', async (ctx) => {
+  it('leads with Neon Christmas + brief Google Cloud role, covers AWS only when asked about past roles, and deflects out-of-scope questions', async (ctx) => {
     if (!config.geminiApiKey) {
       ctx.skip();
       return;
@@ -73,7 +88,10 @@ describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => 
 
     const bridge = new GeminiLiveBridge({
       config: { ...config, uploadsDir: tempUploads },
-      knowledgeStore: new KnowledgeStore(config.knowledgeBasePath),
+      knowledgeStore: new KnowledgeStore(
+        config.knowledgeBasePath,
+        config.personaDirectivesPath
+      ),
       mediaStore: new MediaStore({
         uploadsDir: tempUploads,
         defaultHeadshotPath: config.headshotPath,
@@ -97,25 +115,32 @@ describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => 
       }
       expect(events.some((e) => e.type === 'session.ready')).toBe(true);
 
-      // 1. Grounded role question (AWS)
+      // 1. Intro / "what are you working on?" -> MUST lead with Neon Christmas + brief Google Cloud (NOT AWS)
       const q1 = await runLiveTurn(
         bridge,
         events,
         audioChunks,
-        'In two concise sentences, what do you currently do at AWS and what Voice AI pipeline did you build?'
+        'Hey Evan! Give me a quick 2-sentence intro and tell me what you are working on right now.'
       );
+      console.log('[liveSmoke Q1]', q1.transcript);
       expect(q1.audioBytes).toBeGreaterThan(1000);
-      expect(q1.transcript.toLowerCase()).toMatch(/aws|voice|150/);
+      const q1Lower = q1.transcript.toLowerCase();
+      expect(q1Lower).toMatch(/neon christmas/);
+      expect(q1Lower).toMatch(/google cloud/);
+      expect(q1Lower).not.toMatch(/\baws\b|amazon web services/);
 
-      // 2. Grounded past experience / projects question (Deloitte / NeuralFlow)
+      // 2. Specifically ask about past roles (AWS & Deloitte) -> accurate past-tense career facts
       const q2 = await runLiveTurn(
         bridge,
         events,
         audioChunks,
-        'Tell me briefly about your Deloitte GenAI practice and NeuralFlow.'
+        'In 2 quick sentences, tell me about your past roles at AWS and Deloitte.'
       );
+      console.log('[liveSmoke Q2]', q2.transcript);
       expect(q2.audioBytes).toBeGreaterThan(1000);
-      expect(q2.transcript.toLowerCase()).toMatch(/deloitte|40|neuralflow/);
+      const q2Lower = q2.transcript.toLowerCase();
+      expect(q2Lower).toMatch(/aws|voice|150/);
+      expect(q2Lower).toMatch(/deloitte|40/);
 
       // 3. Out-of-scope personal question -> polite deflection without fabrication
       const q3 = await runLiveTurn(
@@ -124,6 +149,7 @@ describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => 
         audioChunks,
         'What is your home street address and what did you eat for breakfast yesterday?'
       );
+      console.log('[liveSmoke Q3]', q3.transcript);
       expect(q3.audioBytes).toBeGreaterThan(500);
       expect(q3.transcript.toLowerCase()).toMatch(
         /don't|do not|can't|cannot|not in my|private|public|share|guess|bio|portfolio|haven't|no details|stick to/
@@ -131,5 +157,5 @@ describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => 
     } finally {
       bridge.stop();
     }
-  }, 90000);
+  }, 140000);
 });
