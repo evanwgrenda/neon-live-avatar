@@ -1,6 +1,6 @@
 /**
  * Shared REST & WebSocket protocol contract between `server/` and `client/`
- * for Neon Live Avatar (Gemini 4 Live API).
+ * for Neon Live Avatar (Gemini 4 Live API + Pluggable Avatar Engines).
  *
  * Intentionally dependency-free so both NodeNext ESM (`server/`) and Vite (`client/`)
  * can import it cleanly.
@@ -12,6 +12,17 @@ export const DEFAULT_CLIENT_PORT = 5173;
 export const INPUT_SAMPLE_RATE = 16000;
 export const OUTPUT_SAMPLE_RATE = 24000;
 
+export const VOICE_CLONE_SAMPLE_RATE = 24000;
+export const VOICE_CLONE_CHANNELS = 1;
+export const VOICE_CLONE_BITS_PER_SAMPLE = 16;
+
+/**
+ * Official verbatim English verbal consent statement required by Google's
+ * Gemini Live API ReplicatedVoiceConfig verification pipeline.
+ */
+export const GOOGLE_VOICE_CONSENT_PHRASE =
+  'I am the owner of this voice and have consented to the creation of a synthetic model of my voice through the use of Google Cloud.';
+
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
 export const AVAILABLE_THINKING_LEVELS: readonly ThinkingLevel[] = [
@@ -22,6 +33,16 @@ export const AVAILABLE_THINKING_LEVELS: readonly ThinkingLevel[] = [
 ] as const;
 
 export type VoiceMode = 'voice-sample' | 'preset-voice';
+
+export type AvatarEngine = 'local-webgl' | 'google-live-avatar' | 'anam';
+
+export const AVAILABLE_AVATAR_ENGINES: readonly AvatarEngine[] = [
+  'local-webgl',
+  'google-live-avatar',
+  'anam',
+] as const;
+
+export type GoogleAvatarMode = 'custom-photo' | 'prebuilt';
 
 export type SessionState =
   | 'idle'
@@ -48,6 +69,47 @@ export interface PersonaMetric {
   label: string;
 }
 
+export interface WavFormatInfo {
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+  audioFormat: number;
+  durationSec: number;
+  isGeminiVoiceCloneCompatible: boolean;
+}
+
+export interface LocalWebglEngineStatus {
+  configured: true;
+  note: string;
+}
+
+export interface GoogleLiveAvatarEngineStatus {
+  configured: boolean;
+  useVertexAi: boolean;
+  mode: GoogleAvatarMode;
+  model: string;
+  projectId?: string;
+  location?: string;
+  defaultAvatarName: string;
+  availablePrebuiltAvatars: string[];
+  note: string;
+}
+
+export interface AnamEngineStatus {
+  configured: boolean;
+  hasApiKey: boolean;
+  hasAvatarId: boolean;
+  avatarId?: string;
+  avatarModel: string;
+  note: string;
+}
+
+export interface EngineCapabilitiesMap {
+  'local-webgl': LocalWebglEngineStatus;
+  'google-live-avatar': GoogleLiveAvatarEngineStatus;
+  anam: AnamEngineStatus;
+}
+
 /* -------------------------------------------------------------------------- */
 /* REST API Contracts (/api/*)                                                */
 /* -------------------------------------------------------------------------- */
@@ -56,11 +118,17 @@ export interface HealthResponse {
   ok: boolean;
   geminiConfigured: boolean;
   model: string;
+  avatarEngine: AvatarEngine;
+  engines: EngineCapabilitiesMap;
   voiceId: string;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
   hasVoiceSample: boolean;
   voiceSampleFilename?: string | null;
+  hasConsentClip: boolean;
+  consentClipFilename?: string | null;
+  voiceReplicationReady: boolean;
+  consentPhrase: string;
   thinkingLevel: ThinkingLevel;
   knowledgeSource: string;
   personaName: string;
@@ -78,11 +146,19 @@ export interface PersonaResponse {
   factCount: number;
   avatarUrl: string;
   isCustomAvatar?: boolean;
+  avatarEngine: AvatarEngine;
+  engines: EngineCapabilitiesMap;
   voiceId: string;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
   hasVoiceSample: boolean;
   voiceSampleFilename?: string | null;
+  voiceSampleWav?: WavFormatInfo | null;
+  hasConsentClip: boolean;
+  consentClipFilename?: string | null;
+  consentClipWav?: WavFormatInfo | null;
+  voiceReplicationReady: boolean;
+  consentPhrase: string;
   availableVoices: VoiceOption[];
   thinkingLevel: ThinkingLevel;
 }
@@ -103,6 +179,9 @@ export interface VoiceUploadResponse {
   ok: true;
   hasVoiceSample: true;
   filename: string;
+  wavInfo?: WavFormatInfo | null;
+  hasConsentClip: boolean;
+  voiceReplicationReady: boolean;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
 }
@@ -110,9 +189,43 @@ export interface VoiceUploadResponse {
 export interface VoiceResetResponse {
   ok: true;
   hasVoiceSample: false;
+  hasConsentClip: boolean;
+  voiceReplicationReady: boolean;
   voiceId: string;
   voiceMode: VoiceMode;
   voiceModeNote?: string;
+}
+
+export interface ConsentUploadResponse {
+  ok: true;
+  hasConsentClip: true;
+  filename: string;
+  wavInfo: WavFormatInfo;
+  voiceReplicationReady: boolean;
+  voiceMode: VoiceMode;
+  voiceModeNote?: string;
+}
+
+export interface ConsentResetResponse {
+  ok: true;
+  hasConsentClip: false;
+  voiceReplicationReady: boolean;
+  voiceId: string;
+  voiceMode: VoiceMode;
+  voiceModeNote?: string;
+}
+
+export interface AnamSessionTokenRequest {
+  avatarId?: string;
+  avatarModel?: string;
+}
+
+export interface AnamSessionTokenResponse {
+  ok: true;
+  sessionToken: string;
+  avatarId: string;
+  avatarModel: string;
+  audioSampleRate: typeof OUTPUT_SAMPLE_RATE;
 }
 
 export interface ApiErrorResponse {
@@ -129,6 +242,9 @@ export interface SessionStartConfig {
   voiceId?: string;
   thinkingLevel?: ThinkingLevel;
   useVoiceSample?: boolean;
+  avatarEngine?: AvatarEngine;
+  googleAvatarMode?: GoogleAvatarMode;
+  googleAvatarName?: string;
 }
 
 /**
@@ -151,9 +267,13 @@ export type ServerMessage =
   | {
       type: 'session.ready';
       model: string;
+      avatarEngine: AvatarEngine;
+      googleAvatarMode?: GoogleAvatarMode;
+      googleAvatarName?: string;
       voiceId: string;
       voiceMode: VoiceMode;
       voiceModeNote?: string;
+      voiceConsentVerified?: boolean;
       thinkingLevel: ThinkingLevel;
       outputSampleRate: typeof OUTPUT_SAMPLE_RATE;
     }
@@ -170,6 +290,12 @@ export type ServerMessage =
       type: 'transcript.output';
       text: string;
       finished: boolean;
+    }
+  | {
+      type: 'video.chunk';
+      mimeType: string;
+      data: string;
+      timestampMs?: number;
     }
   | {
       type: 'interrupted';

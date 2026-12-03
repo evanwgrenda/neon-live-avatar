@@ -3,8 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import {
+  AVAILABLE_AVATAR_ENGINES,
   AVAILABLE_THINKING_LEVELS,
   DEFAULT_SERVER_PORT,
+  type AvatarEngine,
+  type GoogleAvatarMode,
   type ThinkingLevel,
   type VoiceOption,
 } from '../../shared/protocol.js';
@@ -23,10 +26,20 @@ dotenv.config({ path: path.join(REPO_ROOT, '.env'), quiet: true });
 dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
+export const DEFAULT_GOOGLE_LIVE_AVATAR_MODEL = 'gemini-3.8-live';
 export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
 export const DEFAULT_GCP_PROJECT_ID = 'neon-christmas-2026';
+export const DEFAULT_GCP_LOCATION = 'us-central1';
 export const DEFAULT_GEMINI_API_KEY_SECRET = 'GEMINI_API_KEY';
+export const DEFAULT_ANAM_API_KEY_SECRET = 'ANAM_API_KEY';
+export const DEFAULT_ANAM_AVATAR_MODEL = 'cara-4';
+export const DEFAULT_ANAM_API_BASE_URL = 'https://api.anam.ai';
+export const DEFAULT_AVATAR_ENGINE: AvatarEngine = 'local-webgl';
+export const DEFAULT_GOOGLE_AVATAR_MODE: GoogleAvatarMode = 'custom-photo';
+export const DEFAULT_GOOGLE_AVATAR_NAME = 'Ben';
+
+export const GOOGLE_PREBUILT_AVATARS = ['Ben', 'Clara', 'Marcus', 'Sofia'];
 
 export const DEFAULT_KNOWLEDGE_BASE_PATH =
   '/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts';
@@ -85,6 +98,7 @@ export interface ServerConfig {
   host: string;
   geminiApiKey: string;
   gcpProjectId: string;
+  gcpLocation: string;
   geminiApiKeySecret: string;
   gcpSecretManagerEnabled: boolean;
   geminiLiveModel: string;
@@ -92,6 +106,16 @@ export interface ServerConfig {
   geminiVoiceId: string;
   geminiReplicatedVoiceId: string;
   thinkingLevel: ThinkingLevel;
+  defaultAvatarEngine: AvatarEngine;
+  googleLiveAvatarUseVertex: boolean;
+  googleLiveAvatarModel: string;
+  googleLiveAvatarMode: GoogleAvatarMode;
+  googleLiveAvatarName: string;
+  anamApiKey: string;
+  anamApiKeySecret: string;
+  anamAvatarId: string;
+  anamAvatarModel: string;
+  anamApiBaseUrl: string;
   knowledgeBasePath: string;
   personaDirectivesPath: string;
   headshotPath: string;
@@ -113,6 +137,19 @@ export function normalizeThinkingLevel(value: string | undefined): ThinkingLevel
   return DEFAULT_THINKING_LEVEL;
 }
 
+export function normalizeAvatarEngine(value: string | undefined): AvatarEngine {
+  const normalized = (value ?? '').trim().toLowerCase();
+  if ((AVAILABLE_AVATAR_ENGINES as readonly string[]).includes(normalized)) {
+    return normalized as AvatarEngine;
+  }
+  return DEFAULT_AVATAR_ENGINE;
+}
+
+export function normalizeGoogleAvatarMode(value: string | undefined): GoogleAvatarMode {
+  const normalized = (value ?? '').trim().toLowerCase();
+  return normalized === 'prebuilt' ? 'prebuilt' : 'custom-photo';
+}
+
 export function isReplicatedVoiceIdentifier(voiceId: string): boolean {
   const trimmed = voiceId.trim();
   return trimmed.startsWith('voice_') || trimmed.startsWith('voicekey_');
@@ -122,6 +159,18 @@ function resolveOptionalPath(raw: string | undefined, fallback = ''): string {
   const value = (raw ?? '').trim();
   if (!value) return fallback;
   return path.isAbsolute(value) ? value : path.resolve(REPO_ROOT, value);
+}
+
+function parseBooleanFlag(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'no') {
+    return false;
+  }
+  if (normalized === 'true' || normalized === '1' || normalized === 'on' || normalized === 'yes') {
+    return true;
+  }
+  return fallback;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -148,8 +197,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ? 'END_SENSITIVITY_LOW'
       : 'END_SENSITIVITY_HIGH';
 
-  const smFlag = (env.GCP_SECRET_MANAGER_ENABLED ?? 'true').trim().toLowerCase();
-  const gcpSecretManagerEnabled = smFlag !== 'false' && smFlag !== '0' && smFlag !== 'off';
+  const gcpSecretManagerEnabled = parseBooleanFlag(env.GCP_SECRET_MANAGER_ENABLED, true);
+  const googleLiveAvatarUseVertex = parseBooleanFlag(env.GOOGLE_LIVE_AVATAR_USE_VERTEX, true);
 
   const rawDirectives = env.PERSONA_DIRECTIVES_PATH?.trim();
   const personaDirectivesPath =
@@ -162,6 +211,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host: env.HOST?.trim() || '127.0.0.1',
     geminiApiKey: (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? '').trim(),
     gcpProjectId: env.GCP_PROJECT_ID?.trim() || DEFAULT_GCP_PROJECT_ID,
+    gcpLocation: env.GCP_LOCATION?.trim() || DEFAULT_GCP_LOCATION,
     geminiApiKeySecret: env.GEMINI_API_KEY_SECRET?.trim() || DEFAULT_GEMINI_API_KEY_SECRET,
     gcpSecretManagerEnabled,
     geminiLiveModel: env.GEMINI_LIVE_MODEL?.trim() || DEFAULT_GEMINI_LIVE_MODEL,
@@ -169,6 +219,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     geminiVoiceId: env.GEMINI_VOICE_ID?.trim() || DEFAULT_GEMINI_VOICE_ID,
     geminiReplicatedVoiceId: env.GEMINI_REPLICATED_VOICE_ID?.trim() || '',
     thinkingLevel: normalizeThinkingLevel(env.GEMINI_THINKING_LEVEL),
+    defaultAvatarEngine: normalizeAvatarEngine(env.AVATAR_ENGINE),
+    googleLiveAvatarUseVertex,
+    googleLiveAvatarModel:
+      env.GOOGLE_LIVE_AVATAR_MODEL?.trim() || DEFAULT_GOOGLE_LIVE_AVATAR_MODEL,
+    googleLiveAvatarMode: normalizeGoogleAvatarMode(env.GOOGLE_LIVE_AVATAR_MODE),
+    googleLiveAvatarName: env.GOOGLE_LIVE_AVATAR_NAME?.trim() || DEFAULT_GOOGLE_AVATAR_NAME,
+    anamApiKey: env.ANAM_API_KEY?.trim() || '',
+    anamApiKeySecret: env.ANAM_API_KEY_SECRET?.trim() || DEFAULT_ANAM_API_KEY_SECRET,
+    anamAvatarId: env.ANAM_AVATAR_ID?.trim() || '',
+    anamAvatarModel: env.ANAM_AVATAR_MODEL?.trim() || DEFAULT_ANAM_AVATAR_MODEL,
+    anamApiBaseUrl: env.ANAM_API_BASE_URL?.trim() || DEFAULT_ANAM_API_BASE_URL,
     knowledgeBasePath: resolveOptionalPath(
       env.KNOWLEDGE_BASE_PATH,
       DEFAULT_KNOWLEDGE_BASE_PATH

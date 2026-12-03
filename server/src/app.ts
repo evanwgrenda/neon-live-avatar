@@ -5,18 +5,34 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import cors from 'cors';
 import multer from 'multer';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
-import type {
-  ApiErrorResponse,
-  AvatarResetResponse,
-  AvatarUploadResponse,
-  ClientMessage,
-  HealthResponse,
-  PersonaResponse,
-  ServerMessage,
-  VoiceResetResponse,
-  VoiceUploadResponse,
+import {
+  GOOGLE_VOICE_CONSENT_PHRASE,
+  type AnamSessionTokenRequest,
+  type ApiErrorResponse,
+  type AvatarResetResponse,
+  type AvatarUploadResponse,
+  type ClientMessage,
+  type ConsentResetResponse,
+  type ConsentUploadResponse,
+  type EngineCapabilitiesMap,
+  type HealthResponse,
+  type PersonaResponse,
+  type ServerMessage,
+  type VoiceResetResponse,
+  type VoiceUploadResponse,
 } from '../../shared/protocol.js';
-import { AVAILABLE_VOICES, loadConfig, REPO_ROOT, type ServerConfig } from './config.js';
+import {
+  AnamApiError,
+  createAnamSessionToken,
+  type FetchLike,
+} from './anamClient.js';
+import {
+  AVAILABLE_VOICES,
+  GOOGLE_PREBUILT_AVATARS,
+  loadConfig,
+  REPO_ROOT,
+  type ServerConfig,
+} from './config.js';
 import {
   GeminiLiveBridge,
   type LiveSessionFactory,
@@ -42,6 +58,7 @@ export interface CreateAvatarServerOptions {
   mediaStore?: MediaStore;
   sessionFactory?: LiveSessionFactory;
   secretFetcher?: SecretFetcher;
+  anamFetchFn?: FetchLike;
 }
 
 export interface AvatarServerInstance {
@@ -74,7 +91,7 @@ function createUploadMiddleware(maxBytes: number) {
   });
   const rawParser = express.raw({
     type: '*/*',
-    limit: maxBytes + 1024, // +1KB so MediaStore can return structured 413/400 errors
+    limit: maxBytes + 1024,
   });
 
   return (req: Request, res: Response, next: NextFunction): void => {
@@ -106,7 +123,10 @@ function createUploadMiddleware(maxBytes: number) {
     rawParser(req, res, (err: unknown) => {
       if (err) {
         const status =
-          typeof err === 'object' && err !== null && 'status' in err && Number((err as { status: number }).status) === 413
+          typeof err === 'object' &&
+          err !== null &&
+          'status' in err &&
+          Number((err as { status: number }).status) === 413
             ? 413
             : 400;
         const code = status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_ERROR';
@@ -129,6 +149,55 @@ function extractUploadedBuffer(req: Request): Buffer | null {
   return null;
 }
 
+function buildEngineCapabilities(config: ServerConfig): EngineCapabilitiesMap {
+  const hasAnamKey = Boolean(config.anamApiKey.trim());
+  const hasAnamAvatarId = Boolean(config.anamAvatarId.trim());
+  const anamConfigured = hasAnamKey && hasAnamAvatarId;
+
+  let anamNote = 'Ready for photorealistic Anam.ai Audio Passthrough (24kHz PCM).';
+  if (!hasAnamKey && !hasAnamAvatarId) {
+    anamNote = 'Set ANAM_API_KEY and ANAM_AVATAR_ID from Anam Lab in .env to enable Anam.ai.';
+  } else if (!hasAnamKey) {
+    anamNote = 'Set ANAM_API_KEY in .env (or GCP Secret Manager) to mint Anam session tokens.';
+  } else if (!hasAnamAvatarId) {
+    anamNote = 'ANAM_API_KEY configured — set ANAM_AVATAR_ID in .env or enter an Avatar ID in Customize.';
+  }
+
+  const googleConfigured = config.googleLiveAvatarUseVertex
+    ? Boolean(config.gcpProjectId.trim() && config.gcpLocation.trim())
+    : Boolean(config.geminiApiKey.trim());
+
+  const googleNote = config.googleLiveAvatarUseVertex
+    ? `Vertex AI (${config.gcpProjectId}/${config.gcpLocation}) using ${config.googleLiveAvatarModel}. Requires aiplatform.googleapis.com enabled (and enterprise allowlisting for custom-photo mode).`
+    : `Gemini Developer API mode using ${config.googleLiveAvatarModel}. Note: Google Live Avatar avatarConfig generally requires Vertex AI ADC.`;
+
+  return {
+    'local-webgl': {
+      configured: true,
+      note: 'Built-in MediaPipe 478 + WebGL2 talking-head renderer driven by live Gemini 4 Live 24kHz audio.',
+    },
+    'google-live-avatar': {
+      configured: googleConfigured,
+      useVertexAi: config.googleLiveAvatarUseVertex,
+      mode: config.googleLiveAvatarMode,
+      model: config.googleLiveAvatarModel,
+      projectId: config.gcpProjectId,
+      location: config.gcpLocation,
+      defaultAvatarName: config.googleLiveAvatarName,
+      availablePrebuiltAvatars: [...GOOGLE_PREBUILT_AVATARS],
+      note: googleNote,
+    },
+    anam: {
+      configured: anamConfigured,
+      hasApiKey: hasAnamKey,
+      hasAvatarId: hasAnamAvatarId,
+      ...(hasAnamAvatarId ? { avatarId: config.anamAvatarId } : {}),
+      avatarModel: config.anamAvatarModel,
+      note: anamNote,
+    },
+  };
+}
+
 export function createAvatarServer(options: CreateAvatarServerOptions = {}): AvatarServerInstance {
   const config = options.config ?? loadConfig();
   const secretCache = new SecretCache();
@@ -142,9 +211,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       uploadsDir: config.uploadsDir,
       defaultHeadshotPath: config.headshotPath,
       defaultVoiceSamplePath: config.voiceSamplePath,
+      defaultVoiceConsentPath: config.voiceConsentPath,
     });
 
-  // Warm up knowledge base at startup so syntax/path issues surface immediately
   try {
     knowledgeStore.get();
   } catch (err) {
@@ -162,6 +231,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
   app.get('/api/health', (_req, res) => {
     const voice = resolveVoiceConfig(config, mediaStore);
+    const engines = buildEngineCapabilities(config);
     let personaName = 'Unknown Persona';
     let knowledgeSource = config.knowledgeBasePath;
     try {
@@ -176,11 +246,17 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       ok: true,
       geminiConfigured: Boolean(config.geminiApiKey),
       model: config.geminiLiveModel,
+      avatarEngine: config.defaultAvatarEngine,
+      engines,
       voiceId: voice.voiceId,
       voiceMode: voice.voiceMode,
       voiceModeNote: voice.voiceModeNote,
       hasVoiceSample: voice.hasVoiceSample,
       voiceSampleFilename: voice.voiceSampleFilename,
+      hasConsentClip: voice.hasConsentClip,
+      consentClipFilename: voice.consentClipFilename,
+      voiceReplicationReady: voice.voiceReplicationReady,
+      consentPhrase: GOOGLE_VOICE_CONSENT_PHRASE,
       thinkingLevel: config.thinkingLevel,
       knowledgeSource,
       personaName,
@@ -194,6 +270,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       const persona = knowledgeStore.get();
       const voice = resolveVoiceConfig(config, mediaStore);
       const avatar = mediaStore.getActiveAvatar();
+      const engines = buildEngineCapabilities(config);
 
       const payload: PersonaResponse = {
         name: persona.name,
@@ -207,11 +284,19 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         factCount: persona.factCount,
         avatarUrl: mediaStore.getAvatarUrl(),
         isCustomAvatar: avatar?.isCustom ?? false,
+        avatarEngine: config.defaultAvatarEngine,
+        engines,
         voiceId: voice.voiceId,
         voiceMode: voice.voiceMode,
         voiceModeNote: voice.voiceModeNote,
         hasVoiceSample: voice.hasVoiceSample,
         voiceSampleFilename: voice.voiceSampleFilename,
+        voiceSampleWav: voice.voiceSampleWav,
+        hasConsentClip: voice.hasConsentClip,
+        consentClipFilename: voice.consentClipFilename,
+        consentClipWav: voice.consentClipWav,
+        voiceReplicationReady: voice.voiceReplicationReady,
+        consentPhrase: GOOGLE_VOICE_CONSENT_PHRASE,
         availableVoices: AVAILABLE_VOICES,
         thinkingLevel: config.thinkingLevel,
       };
@@ -249,6 +334,29 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       }
     });
     stream.pipe(res);
+  });
+
+  app.post('/api/anam/session-token', express.json({ limit: '64kb' }), async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as AnamSessionTokenRequest;
+    try {
+      const result = await createAnamSessionToken(config, body, {
+        cache: secretCache,
+        secretFetcher: options.secretFetcher,
+        fetchFn: options.anamFetchFn,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof AnamApiError) {
+        sendApiError(res, err.statusCode, err.code, err.message);
+        return;
+      }
+      sendApiError(
+        res,
+        500,
+        'ANAM_TOKEN_ERROR',
+        err instanceof Error ? err.message : 'Failed to create Anam.ai session token.'
+      );
+    }
   });
 
   app.post('/api/upload/avatar', createUploadMiddleware(MAX_AVATAR_BYTES), (req, res) => {
@@ -315,6 +423,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         ok: true,
         hasVoiceSample: true,
         filename: saved.filename,
+        wavInfo: saved.wavInfo,
+        hasConsentClip: voice.hasConsentClip,
+        voiceReplicationReady: voice.voiceReplicationReady,
         voiceMode: voice.voiceMode,
         voiceModeNote: voice.voiceModeNote,
       };
@@ -340,6 +451,62 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     const payload: VoiceResetResponse = {
       ok: true,
       hasVoiceSample: false,
+      hasConsentClip: voice.hasConsentClip,
+      voiceReplicationReady: voice.voiceReplicationReady,
+      voiceId: voice.voiceId,
+      voiceMode: voice.voiceMode,
+      voiceModeNote: voice.voiceModeNote,
+    };
+    res.json(payload);
+  });
+
+  app.post('/api/upload/consent', createUploadMiddleware(MAX_VOICE_BYTES), (req, res) => {
+    const buffer = extractUploadedBuffer(req);
+    if (!buffer) {
+      sendApiError(
+        res,
+        400,
+        'MISSING_FILE',
+        'No consent WAV file received. Send multipart form-data with field "file" or a raw 24kHz 16-bit mono WAV body.'
+      );
+      return;
+    }
+
+    try {
+      const saved = mediaStore.saveConsentClip(buffer);
+      const voice = resolveVoiceConfig(config, mediaStore);
+      const payload: ConsentUploadResponse = {
+        ok: true,
+        hasConsentClip: true,
+        filename: saved.filename,
+        wavInfo: saved.wavInfo,
+        voiceReplicationReady: voice.voiceReplicationReady,
+        voiceMode: voice.voiceMode,
+        voiceModeNote: voice.voiceModeNote,
+      };
+      res.json(payload);
+    } catch (err) {
+      if (err instanceof MediaValidationError) {
+        const status = err.code === 'FILE_TOO_LARGE' ? 413 : err.statusCode;
+        sendApiError(res, status, err.code, err.message);
+        return;
+      }
+      sendApiError(
+        res,
+        500,
+        'CONSENT_SAVE_FAILED',
+        err instanceof Error ? err.message : 'Failed to save verbal consent audio.'
+      );
+    }
+  });
+
+  app.delete('/api/upload/consent', (_req, res) => {
+    mediaStore.resetConsentClip();
+    const voice = resolveVoiceConfig(config, mediaStore);
+    const payload: ConsentResetResponse = {
+      ok: true,
+      hasConsentClip: false,
+      voiceReplicationReady: voice.voiceReplicationReady,
       voiceId: voice.voiceId,
       voiceMode: voice.voiceMode,
       voiceModeNote: voice.voiceModeNote,
@@ -375,7 +542,6 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       }
     };
 
-    // Announce initial idle state upon connection
     sendJson({ type: 'state', state: 'idle' });
 
     ws.on('message', (data: RawData, isBinary: boolean) => {

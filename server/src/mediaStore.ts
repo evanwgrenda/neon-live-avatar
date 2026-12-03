@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { WavFormatInfo } from '../../shared/protocol.js';
+import { describeWavMismatch, parseWavHeader } from './wavUtils.js';
 
 export const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_VOICE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -25,6 +27,15 @@ export interface ActiveVoiceSampleInfo {
   filename: string;
   mime: string;
   isUploaded: boolean;
+  wavInfo: WavFormatInfo | null;
+}
+
+export interface ActiveConsentClipInfo {
+  filePath: string;
+  filename: string;
+  mime: 'audio/wav';
+  isUploaded: boolean;
+  wavInfo: WavFormatInfo;
 }
 
 /**
@@ -127,33 +138,42 @@ export class MediaStore {
   private readonly uploadsDir: string;
   private readonly defaultHeadshotPath: string;
   private readonly defaultVoiceSamplePath: string;
+  private readonly defaultVoiceConsentPath: string;
   private avatarVersion = Date.now();
+  private cachedConsentSignature: { key: string; signature: string } | null = null;
 
   constructor(options: {
     uploadsDir: string;
     defaultHeadshotPath: string;
     defaultVoiceSamplePath?: string;
+    defaultVoiceConsentPath?: string;
   }) {
     this.uploadsDir = path.resolve(options.uploadsDir);
     this.defaultHeadshotPath = options.defaultHeadshotPath;
     this.defaultVoiceSamplePath = options.defaultVoiceSamplePath ?? '';
+    this.defaultVoiceConsentPath = options.defaultVoiceConsentPath ?? '';
     fs.mkdirSync(this.uploadsDir, { recursive: true });
   }
 
-  private findUploadedFile(prefix: 'avatar' | 'voice'): string | null {
+  private findUploadedFile(prefix: 'avatar' | 'voice' | 'consent'): string | null {
     if (!fs.existsSync(this.uploadsDir)) return null;
     const entries = fs.readdirSync(this.uploadsDir);
     const match = entries.find((name) => name.startsWith(`${prefix}.`));
     return match ? path.join(this.uploadsDir, match) : null;
   }
 
-  private removeUploadedFiles(prefix: 'avatar' | 'voice'): void {
+  private removeUploadedFiles(prefix: 'avatar' | 'voice' | 'consent'): void {
     if (!fs.existsSync(this.uploadsDir)) return;
     for (const name of fs.readdirSync(this.uploadsDir)) {
       if (name.startsWith(`${prefix}.`)) {
         fs.unlinkSync(path.join(this.uploadsDir, name));
       }
     }
+  }
+
+  private fileFingerprint(filePath: string): string {
+    const stat = fs.statSync(filePath);
+    return `${filePath}:${stat.mtimeMs}:${stat.size}`;
   }
 
   getAvatarUrl(): string {
@@ -219,29 +239,42 @@ export class MediaStore {
   }
 
   getActiveVoiceSample(): ActiveVoiceSampleInfo | null {
+    const resolveInfo = (filePath: string, isUploaded: boolean): ActiveVoiceSampleInfo => {
+      const mime = mimeFromAudioExt(filePath);
+      let wavInfo: WavFormatInfo | null = null;
+      if (mime === 'audio/wav') {
+        try {
+          wavInfo = parseWavHeader(fs.readFileSync(filePath));
+        } catch {
+          wavInfo = null;
+        }
+      }
+      return {
+        filePath,
+        filename: path.basename(filePath),
+        mime,
+        isUploaded,
+        wavInfo,
+      };
+    };
+
     const uploaded = this.findUploadedFile('voice');
     if (uploaded && fs.existsSync(uploaded)) {
-      return {
-        filePath: uploaded,
-        filename: path.basename(uploaded),
-        mime: mimeFromAudioExt(uploaded),
-        isUploaded: true,
-      };
+      return resolveInfo(uploaded, true);
     }
 
     if (this.defaultVoiceSamplePath && fs.existsSync(this.defaultVoiceSamplePath)) {
-      return {
-        filePath: this.defaultVoiceSamplePath,
-        filename: path.basename(this.defaultVoiceSamplePath),
-        mime: mimeFromAudioExt(this.defaultVoiceSamplePath),
-        isUploaded: false,
-      };
+      return resolveInfo(this.defaultVoiceSamplePath, false);
     }
 
     return null;
   }
 
-  saveVoiceSample(buffer: Buffer): { filename: string; format: DetectedAudioFormat } {
+  saveVoiceSample(buffer: Buffer): {
+    filename: string;
+    format: DetectedAudioFormat;
+    wavInfo: WavFormatInfo | null;
+  } {
     if (buffer.length === 0) {
       throw new MediaValidationError('EMPTY_FILE', 'Uploaded voice audio clip is empty.');
     }
@@ -260,16 +293,122 @@ export class MediaStore {
       );
     }
 
+    const wavInfo = format.ext === 'wav' ? parseWavHeader(buffer) : null;
+
     fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.removeUploadedFiles('voice');
     const filename = `voice.${format.ext}`;
     const targetPath = path.join(this.uploadsDir, filename);
     fs.writeFileSync(targetPath, buffer);
 
-    return { filename, format };
+    return { filename, format, wavInfo };
   }
 
   resetVoiceSample(): void {
     this.removeUploadedFiles('voice');
+  }
+
+  getActiveConsentClip(): ActiveConsentClipInfo | null {
+    const resolveConsent = (filePath: string, isUploaded: boolean): ActiveConsentClipInfo | null => {
+      try {
+        const wavInfo = parseWavHeader(fs.readFileSync(filePath));
+        if (!wavInfo) return null;
+        return {
+          filePath,
+          filename: path.basename(filePath),
+          mime: 'audio/wav',
+          isUploaded,
+          wavInfo,
+        };
+      } catch {
+        return null;
+      }
+    };
+
+    const uploaded = this.findUploadedFile('consent');
+    if (uploaded && fs.existsSync(uploaded)) {
+      return resolveConsent(uploaded, true);
+    }
+
+    if (this.defaultVoiceConsentPath && fs.existsSync(this.defaultVoiceConsentPath)) {
+      return resolveConsent(this.defaultVoiceConsentPath, false);
+    }
+
+    return null;
+  }
+
+  saveConsentClip(buffer: Buffer): { filename: string; wavInfo: WavFormatInfo } {
+    if (buffer.length === 0) {
+      throw new MediaValidationError('EMPTY_FILE', 'Uploaded consent audio clip is empty.');
+    }
+    if (buffer.length > MAX_VOICE_BYTES) {
+      throw new MediaValidationError(
+        'FILE_TOO_LARGE',
+        `Consent audio clip exceeds the maximum allowed size of ${MAX_VOICE_BYTES / (1024 * 1024)}MB.`
+      );
+    }
+
+    const format = detectAudioFormat(buffer);
+    if (!format || format.ext !== 'wav') {
+      throw new MediaValidationError(
+        'INVALID_CONSENT_WAV',
+        'Consent recording must be a 24kHz 16-bit signed LE mono PCM WAV file.'
+      );
+    }
+
+    const wavInfo = parseWavHeader(buffer);
+    if (!wavInfo || !wavInfo.isGeminiVoiceCloneCompatible) {
+      throw new MediaValidationError(
+        'INVALID_CONSENT_WAV',
+        describeWavMismatch(wavInfo, 'Consent recording')
+      );
+    }
+
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    this.removeUploadedFiles('consent');
+    const filename = 'consent.wav';
+    const targetPath = path.join(this.uploadsDir, filename);
+    fs.writeFileSync(targetPath, buffer);
+    this.clearCachedConsentSignature();
+
+    return { filename, wavInfo };
+  }
+
+  resetConsentClip(): void {
+    this.removeUploadedFiles('consent');
+    this.clearCachedConsentSignature();
+  }
+
+  getCachedConsentSignature(): string | null {
+    const active = this.getActiveConsentClip();
+    if (!active || !this.cachedConsentSignature) return null;
+    try {
+      const currentKey = this.fileFingerprint(active.filePath);
+      if (currentKey === this.cachedConsentSignature.key) {
+        return this.cachedConsentSignature.signature;
+      }
+    } catch {
+      // Fall through and clear stale cache
+    }
+    this.cachedConsentSignature = null;
+    return null;
+  }
+
+  setCachedConsentSignature(signature: string): void {
+    const clean = signature.trim();
+    const active = this.getActiveConsentClip();
+    if (!clean || !active) return;
+    try {
+      this.cachedConsentSignature = {
+        key: this.fileFingerprint(active.filePath),
+        signature: clean,
+      };
+    } catch {
+      this.cachedConsentSignature = null;
+    }
+  }
+
+  clearCachedConsentSignature(): void {
+    this.cachedConsentSignature = null;
   }
 }

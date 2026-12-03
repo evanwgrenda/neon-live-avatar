@@ -36,11 +36,12 @@ function makeValidPngBuffer(): Buffer {
   ]);
 }
 
-// Minimal valid RIFF/WAVE header (44 bytes)
+// Valid RIFF/WAVE 24kHz 16-bit signed LE mono PCM (0.2s)
 function makeValidWavBuffer(): Buffer {
-  const buf = Buffer.alloc(44);
+  const dataSize = 24000 * 2 * 0.2;
+  const buf = Buffer.alloc(44 + dataSize);
   buf.write('RIFF', 0, 'ascii');
-  buf.writeUInt32LE(36, 4);
+  buf.writeUInt32LE(36 + dataSize, 4);
   buf.write('WAVE', 8, 'ascii');
   buf.write('fmt ', 12, 'ascii');
   buf.writeUInt32LE(16, 16);
@@ -51,7 +52,7 @@ function makeValidWavBuffer(): Buffer {
   buf.writeUInt16LE(2, 32);
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36, 'ascii');
-  buf.writeUInt32LE(0, 40);
+  buf.writeUInt32LE(dataSize, 40);
   return buf;
 }
 
@@ -202,6 +203,7 @@ describe('REST API endpoints & media uploads', () => {
     const mediaStore = new MediaStore({
       uploadsDir: path.join(dir, 'uploads'),
       defaultHeadshotPath: '',
+      defaultVoiceConsentPath: consentPath,
     });
     mediaStore.saveVoiceSample(makeValidWavBuffer());
 

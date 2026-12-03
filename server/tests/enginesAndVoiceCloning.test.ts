@@ -1,0 +1,470 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { LiveCallbacks, LiveServerMessage } from '@google/genai';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import type {
+  AnamSessionTokenResponse,
+  ApiErrorResponse,
+  ConsentResetResponse,
+  ConsentUploadResponse,
+  HealthResponse,
+  ServerMessage,
+  VoiceUploadResponse,
+} from '../../shared/protocol.js';
+import { createAvatarServer, type AvatarServerInstance } from '../src/app.js';
+import {
+  prepareCustomizedAvatarPortrait,
+  readImageDimensions,
+} from '../src/avatarPhotoPrep.js';
+import { DEFAULT_HEADSHOT_PATH, loadConfig } from '../src/config.js';
+import type {
+  LiveSessionConnectRequest,
+  LiveSessionFactory,
+} from '../src/geminiLiveBridge.js';
+import { MediaStore } from '../src/mediaStore.js';
+import { resolveVoiceConfig } from '../src/voiceResolver.js';
+import { describeWavMismatch, parseWavHeader } from '../src/wavUtils.js';
+
+const servers: AvatarServerInstance[] = [];
+const sockets: WebSocket[] = [];
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'neon-avatar-eng-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeWavBuffer(options?: {
+  sampleRate?: number;
+  channels?: number;
+  bitsPerSample?: number;
+  audioFormat?: number;
+  durationSec?: number;
+  includeJunkChunk?: boolean;
+}): Buffer {
+  const sampleRate = options?.sampleRate ?? 24000;
+  const channels = options?.channels ?? 1;
+  const bitsPerSample = options?.bitsPerSample ?? 16;
+  const audioFormat = options?.audioFormat ?? 1;
+  const durationSec = options?.durationSec ?? 0.5;
+  const bytesPerSample = bitsPerSample / 8;
+  const byteRate = sampleRate * channels * bytesPerSample;
+  const blockAlign = channels * bytesPerSample;
+  const dataSize = Math.round(byteRate * durationSec);
+
+  const junkPayload = options?.includeJunkChunk ? Buffer.from('JUNK_METADATA_12') : null;
+  const junkChunkSize = junkPayload ? 8 + junkPayload.length : 0;
+  const totalSize = 44 + junkChunkSize + dataSize;
+  const buf = Buffer.alloc(totalSize);
+
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(totalSize - 8, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(audioFormat, 20);
+  buf.writeUInt16LE(channels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(byteRate, 28);
+  buf.writeUInt16LE(blockAlign, 32);
+  buf.writeUInt16LE(bitsPerSample, 34);
+
+  let offset = 36;
+  if (junkPayload) {
+    buf.write('JUNK', offset, 'ascii');
+    buf.writeUInt32LE(junkPayload.length, offset + 4);
+    junkPayload.copy(buf, offset + 8);
+    offset += 8 + junkPayload.length;
+  }
+
+  buf.write('data', offset, 'ascii');
+  buf.writeUInt32LE(dataSize, offset + 4);
+  return buf;
+}
+
+afterEach(async () => {
+  while (sockets.length > 0) {
+    const ws = sockets.pop();
+    if (ws && ws.readyState !== WebSocket.CLOSED) ws.close();
+  }
+  while (servers.length > 0) {
+    const s = servers.pop();
+    if (s) await s.close();
+  }
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('WAV Header Parser & Native Gemini Voice Replication', () => {
+  it('validates 24kHz 16-bit LE mono WAV headers including extra RIFF sub-chunks', () => {
+    const valid = makeWavBuffer({ sampleRate: 24000, channels: 1, bitsPerSample: 16, includeJunkChunk: true });
+    const parsed = parseWavHeader(valid);
+    expect(parsed).toMatchObject({
+      audioFormat: 1,
+      channels: 1,
+      sampleRate: 24000,
+      bitsPerSample: 16,
+      durationSec: 0.5,
+      isGeminiVoiceCloneCompatible: true,
+    });
+
+    const stereo48k = makeWavBuffer({ sampleRate: 48000, channels: 2, bitsPerSample: 16 });
+    const badParsed = parseWavHeader(stereo48k);
+    expect(badParsed?.isGeminiVoiceCloneCompatible).toBe(false);
+    expect(describeWavMismatch(badParsed, 'Consent')).toContain('48000Hz');
+    expect(describeWavMismatch(badParsed, 'Consent')).toContain('channels=2');
+  });
+
+  it('supports POST/DELETE /api/upload/consent, enforces 24kHz mono WAV, and arms ReplicatedVoiceConfig + consentSignature caching', async () => {
+    const uploadsDir = makeTempDir();
+    const capturedRequests: LiveSessionConnectRequest[] = [];
+
+    const testSessionFactory: LiveSessionFactory = async (req) => {
+      capturedRequests.push(req);
+      queueMicrotask(() => {
+        req.callbacks.onmessage({
+          setupComplete: {
+            voiceConsentSignature: { signature: 'sig_verified_evan_v1' },
+          },
+        } as LiveServerMessage);
+      });
+      return {
+        sendRealtimeInput: () => {},
+        sendClientContent: () => {},
+        close: () => {},
+      };
+    };
+
+    const config = loadConfig({
+      GEMINI_API_KEY: 'test-key-voice-clone',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      UPLOADS_DIR: uploadsDir,
+    });
+    const server = createAvatarServer({ config, sessionFactory: testSessionFactory });
+    servers.push(server);
+    const { port } = await server.start(0, '127.0.0.1');
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    // 1. Reject 48kHz stereo consent WAV cleanly
+    const badConsent = await fetch(`${baseUrl}/api/upload/consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: new Uint8Array(makeWavBuffer({ sampleRate: 48000, channels: 2 })),
+    });
+    expect(badConsent.status).toBe(400);
+    const badJson = (await badConsent.json()) as ApiErrorResponse;
+    expect(badJson.code).toBe('INVALID_CONSENT_WAV');
+
+    // 2. Upload valid 24kHz mono voice sample
+    const voiceUp = await fetch(`${baseUrl}/api/upload/voice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: new Uint8Array(makeWavBuffer({ durationSec: 1.0 })),
+    });
+    expect(voiceUp.status).toBe(200);
+    const voiceJson = (await voiceUp.json()) as VoiceUploadResponse;
+    expect(voiceJson.wavInfo?.isGeminiVoiceCloneCompatible).toBe(true);
+    expect(voiceJson.voiceReplicationReady).toBe(false); // consent still missing
+    expect(voiceJson.voiceMode).toBe('preset-voice');
+
+    // 3. Upload valid 24kHz mono verbal consent WAV -> arms voice replication!
+    const consentUp = await fetch(`${baseUrl}/api/upload/consent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: new Uint8Array(makeWavBuffer({ durationSec: 1.5 })),
+    });
+    expect(consentUp.status).toBe(200);
+    const consentJson = (await consentUp.json()) as ConsentUploadResponse;
+    expect(consentJson.ok).toBe(true);
+    expect(consentJson.hasConsentClip).toBe(true);
+    expect(consentJson.voiceReplicationReady).toBe(true);
+    expect(consentJson.voiceMode).toBe('voice-sample');
+
+    // 4. First WS session sends consentAudio and caches returned voiceConsentSignature
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);
+    sockets.push(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    const waitReady = () =>
+      new Promise<Extract<ServerMessage, { type: 'session.ready' }>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout session.ready')), 3000);
+        const onMsg = (data: WebSocket.RawData, isBinary: boolean) => {
+          if (isBinary) return;
+          const m = JSON.parse(data.toString()) as ServerMessage;
+          if (m.type === 'session.ready') {
+            clearTimeout(timer);
+            ws.off('message', onMsg);
+            resolve(m);
+          }
+        };
+        ws.on('message', onMsg);
+      });
+
+    const ready1Promise = waitReady();
+    ws.send(JSON.stringify({ type: 'session.start' }));
+    const ready1 = await ready1Promise;
+    expect(ready1.voiceMode).toBe('voice-sample');
+    expect(ready1.voiceConsentVerified).toBe(true);
+    expect(
+      capturedRequests[0]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig?.consentAudio
+    ).toBeTruthy();
+
+    // 5. Second WS session reuses cached voiceConsentSignature instead of raw consentAudio!
+    const ready2Promise = waitReady();
+    ws.send(JSON.stringify({ type: 'session.start' }));
+    const ready2 = await ready2Promise;
+    expect(ready2.voiceMode).toBe('voice-sample');
+    expect(
+      capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig
+        ?.voiceConsentSignature?.signature
+    ).toBe('sig_verified_evan_v1');
+    expect(
+      capturedRequests[1]?.config.speechConfig?.voiceConfig?.replicatedVoiceConfig?.consentAudio
+    ).toBeUndefined();
+
+    // 6. DELETE /api/upload/consent clears consent clip and disarms voice replication
+    const delConsent = await fetch(`${baseUrl}/api/upload/consent`, { method: 'DELETE' });
+    expect(delConsent.status).toBe(200);
+    const delJson = (await delConsent.json()) as ConsentResetResponse;
+    expect(delJson.hasConsentClip).toBe(false);
+    expect(delJson.voiceReplicationReady).toBe(false);
+    expect(delJson.voiceMode).toBe('preset-voice');
+  });
+
+  it('falls back cleanly to preset voice for Vertex AI google-live-avatar sessions', () => {
+    const dir = makeTempDir();
+    const store = new MediaStore({ uploadsDir: dir, defaultHeadshotPath: '' });
+    store.saveVoiceSample(makeWavBuffer({ durationSec: 1.0 }));
+    store.saveConsentClip(makeWavBuffer({ durationSec: 1.0 }));
+
+    const cfg = loadConfig({ UPLOADS_DIR: dir, GOOGLE_LIVE_AVATAR_USE_VERTEX: 'true' });
+    const resolved = resolveVoiceConfig(cfg, store, { avatarEngine: 'google-live-avatar' });
+    expect(resolved.voiceMode).toBe('preset-voice');
+    expect(resolved.speechConfig.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Charon');
+    expect(resolved.voiceModeNote).toContain('Vertex AI');
+  });
+});
+
+describe('Google Cloud Native Live Avatar Engine & Photo Prep', () => {
+  it('prepares square evan.jpg into a 704x1280 9:16 portrait JPEG cleanly', async () => {
+    const prepared = await prepareCustomizedAvatarPortrait(DEFAULT_HEADSHOT_PATH);
+    expect(prepared.imageMimeType).toBe('image/jpeg');
+    expect(prepared.width).toBe(704);
+    expect(prepared.height).toBe(1280);
+    const dims = readImageDimensions(Buffer.from(prepared.imageData, 'base64'));
+    expect(dims).toEqual({ width: 704, height: 1280, mime: 'image/jpeg' });
+  });
+
+  it('wires Vertex AI avatarConfig (custom-photo & prebuilt), streams video.chunk, and classifies 1008/1007 errors', async () => {
+    const capturedRequests: LiveSessionConnectRequest[] = [];
+    let latestCallbacks: LiveCallbacks | null = null;
+
+    const testSessionFactory: LiveSessionFactory = async (req) => {
+      capturedRequests.push(req);
+      latestCallbacks = req.callbacks;
+      queueMicrotask(() => {
+        req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage);
+      });
+      return {
+        sendRealtimeInput: () => {},
+        sendClientContent: () => {},
+        close: () => {},
+      };
+    };
+
+    const config = loadConfig({
+      GEMINI_API_KEY: '',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      GCP_PROJECT_ID: 'neon-christmas-2026',
+      GCP_LOCATION: 'us-central1',
+      UPLOADS_DIR: makeTempDir(),
+    });
+    const server = createAvatarServer({ config, sessionFactory: testSessionFactory });
+    servers.push(server);
+    const { port } = await server.start(0, '127.0.0.1');
+
+    // Check /api/health reports all 3 engines
+    const health = (await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()) as HealthResponse;
+    expect(health.engines['local-webgl'].configured).toBe(true);
+    expect(health.engines['google-live-avatar'].model).toBe('gemini-3.8-live');
+    expect(health.engines['google-live-avatar'].availablePrebuiltAvatars).toContain('Ben');
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);
+    sockets.push(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    const msgs: ServerMessage[] = [];
+    ws.on('message', (d, isBin) => {
+      if (!isBin) msgs.push(JSON.parse(d.toString()) as ServerMessage);
+    });
+
+    const waitFor = (pred: (m: ServerMessage) => boolean) =>
+      new Promise<ServerMessage>((resolve, reject) => {
+        const hit = msgs.find(pred);
+        if (hit) return resolve(hit);
+        const timer = setTimeout(() => reject(new Error('timeout')), 3000);
+        const onMsg = () => {
+          const found = msgs.find(pred);
+          if (found) {
+            clearTimeout(timer);
+            ws.off('message', onMsg);
+            resolve(found);
+          }
+        };
+        ws.on('message', onMsg);
+      });
+
+    // 1. Custom photo mode
+    ws.send(
+      JSON.stringify({
+        type: 'session.start',
+        config: { avatarEngine: 'google-live-avatar', googleAvatarMode: 'custom-photo' },
+      })
+    );
+    const readyCustom = await waitFor((m) => m.type === 'session.ready');
+    expect(readyCustom).toMatchObject({
+      type: 'session.ready',
+      avatarEngine: 'google-live-avatar',
+      googleAvatarMode: 'custom-photo',
+      model: 'gemini-3.8-live',
+    });
+    expect(capturedRequests[0]?.useVertexAi).toBe(true);
+    expect(capturedRequests[0]?.config.responseModalities).toEqual(['VIDEO']);
+    expect(capturedRequests[0]?.config.thinkingConfig).toBeUndefined();
+    expect(capturedRequests[0]?.config.avatarConfig?.customizedAvatar?.imageMimeType).toBe(
+      'image/jpeg'
+    );
+    expect(capturedRequests[0]?.config.avatarConfig?.customizedAvatar?.imageData).toBeTruthy();
+
+    // Forward video.chunk cleanly from Gemini Live
+    const fakeFrameB64 = Buffer.from('FAKE_H264_NALU').toString('base64');
+    latestCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'video/h264', data: fakeFrameB64 } }],
+        },
+      },
+    } as LiveServerMessage);
+    const videoMsg = await waitFor((m) => m.type === 'video.chunk');
+    expect(videoMsg).toMatchObject({
+      type: 'video.chunk',
+      mimeType: 'video/h264',
+      data: fakeFrameB64,
+    });
+
+    // 2. Prebuilt mode + Vertex disabled close classification
+    msgs.length = 0;
+    ws.send(
+      JSON.stringify({
+        type: 'session.start',
+        config: {
+          avatarEngine: 'google-live-avatar',
+          googleAvatarMode: 'prebuilt',
+          googleAvatarName: 'Ben',
+        },
+      })
+    );
+    await waitFor((m) => m.type === 'session.ready');
+    expect(capturedRequests[1]?.config.avatarConfig).toEqual({ avatarName: 'Ben' });
+
+    latestCallbacks!.onclose?.({
+      code: 1008,
+      reason: 'Agent Platform API has not been used in project neon-christmas-2026 before or it is disabled.',
+    } as CloseEvent);
+    const errMsg = await waitFor((m) => m.type === 'error');
+    expect(errMsg.type === 'error' && errMsg.code).toBe('VERTEX_API_DISABLED');
+  });
+});
+
+describe('Anam.ai Audio Passthrough Session Token Broker', () => {
+  it('returns MISSING_ANAM_KEY / MISSING_ANAM_AVATAR_ID when unconfigured and mints real passthrough token when configured', async () => {
+    // 1. Unconfigured -> 503 MISSING_ANAM_KEY
+    const serverNoKey = createAvatarServer({
+      config: loadConfig({
+        ANAM_API_KEY: '',
+        ANAM_AVATAR_ID: '',
+        GCP_SECRET_MANAGER_ENABLED: 'false',
+        UPLOADS_DIR: makeTempDir(),
+      }),
+    });
+    servers.push(serverNoKey);
+    const { port: p1 } = await serverNoKey.start(0, '127.0.0.1');
+
+    const resNoKey = await fetch(`http://127.0.0.1:${p1}/api/anam/session-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(resNoKey.status).toBe(503);
+    expect(((await resNoKey.json()) as ApiErrorResponse).code).toBe('MISSING_ANAM_KEY');
+
+    // 2. Configured key (via Secret Manager fallback) + missing avatarId -> 400; with avatarId -> 200
+    let sentUrl = '';
+    let sentAuth = '';
+    let sentBody: unknown = null;
+
+    const mockAnamFetch: typeof fetch = async (input, init) => {
+      sentUrl = String(input);
+      sentAuth = String((init?.headers as Record<string, string>)?.Authorization ?? '');
+      sentBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response(JSON.stringify({ sessionToken: 'ephemeral_anam_tok_123' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const serverWithSm = createAvatarServer({
+      config: loadConfig({
+        ANAM_API_KEY: '',
+        ANAM_AVATAR_ID: '',
+        GEMINI_API_KEY: 'g-key',
+        GCP_SECRET_MANAGER_ENABLED: 'true',
+        UPLOADS_DIR: makeTempDir(),
+      }),
+      secretFetcher: async ({ secretName }) =>
+        secretName === 'ANAM_API_KEY' ? 'anam_secret_from_sm' : null,
+      anamFetchFn: mockAnamFetch,
+    });
+    servers.push(serverWithSm);
+    const { port: p2 } = await serverWithSm.start(0, '127.0.0.1');
+
+    const resNoAvatar = await fetch(`http://127.0.0.1:${p2}/api/anam/session-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(resNoAvatar.status).toBe(400);
+    expect(((await resNoAvatar.json()) as ApiErrorResponse).code).toBe('MISSING_ANAM_AVATAR_ID');
+
+    const resOk = await fetch(`http://127.0.0.1:${p2}/api/anam/session-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ avatarId: 'evan-anam-avatar-01' }),
+    });
+    expect(resOk.status).toBe(200);
+    const tokenJson = (await resOk.json()) as AnamSessionTokenResponse;
+    expect(tokenJson).toEqual({
+      ok: true,
+      sessionToken: 'ephemeral_anam_tok_123',
+      avatarId: 'evan-anam-avatar-01',
+      avatarModel: 'cara-4',
+      audioSampleRate: 24000,
+    });
+    expect(sentUrl).toBe('https://api.anam.ai/v1/auth/session-token');
+    expect(sentAuth).toBe('Bearer anam_secret_from_sm');
+    expect(sentBody).toEqual({
+      personaConfig: {
+        avatarId: 'evan-anam-avatar-01',
+        avatarModel: 'cara-4',
+        enableAudioPassthrough: true,
+      },
+    });
+  });
+});

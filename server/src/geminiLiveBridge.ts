@@ -5,6 +5,7 @@ import {
   Modality,
   StartSensitivity,
   ThinkingLevel as GenAIThinkingLevel,
+  type AvatarConfig,
   type LiveCallbacks,
   type LiveConnectConfig,
   type LiveServerMessage,
@@ -13,12 +14,20 @@ import {
 import {
   INPUT_SAMPLE_RATE,
   OUTPUT_SAMPLE_RATE,
+  type AvatarEngine,
+  type GoogleAvatarMode,
   type ServerMessage,
   type SessionStartConfig,
   type SessionState,
   type ThinkingLevel,
 } from '../../shared/protocol.js';
-import { normalizeThinkingLevel, type ServerConfig } from './config.js';
+import { prepareCustomizedAvatarPortrait } from './avatarPhotoPrep.js';
+import {
+  normalizeAvatarEngine,
+  normalizeGoogleAvatarMode,
+  normalizeThinkingLevel,
+  type ServerConfig,
+} from './config.js';
 import type { KnowledgeStore } from './knowledgeParser.js';
 import type { MediaStore } from './mediaStore.js';
 import { buildPersonaSystemInstruction } from './promptBuilder.js';
@@ -36,7 +45,10 @@ export interface LiveSessionHandle {
 }
 
 export interface LiveSessionConnectRequest {
-  apiKey: string;
+  useVertexAi?: boolean;
+  gcpProjectId?: string;
+  gcpLocation?: string;
+  apiKey?: string;
   apiVersion: string;
   model: string;
   config: LiveConnectConfig;
@@ -48,13 +60,21 @@ export type LiveSessionFactory = (
 ) => Promise<LiveSessionHandle>;
 
 /**
- * Default production Gemini 4 Live session connector powered directly by `@google/genai`.
+ * Default production Gemini Live session connector powered directly by `@google/genai`.
+ * Supports both Gemini Developer API (`GEMINI_API_KEY`, `gemini-4-live`) and
+ * Google Cloud Vertex AI ADC (`vertexai: true`, `gemini-3.8-live` for Native Live Avatars).
  */
 export const createGeminiLiveSession: LiveSessionFactory = async (req) => {
-  const ai = new GoogleGenAI({
-    apiKey: req.apiKey,
-    httpOptions: { apiVersion: req.apiVersion },
-  });
+  const ai = req.useVertexAi
+    ? new GoogleGenAI({
+        vertexai: true,
+        project: req.gcpProjectId,
+        location: req.gcpLocation,
+      })
+    : new GoogleGenAI({
+        apiKey: req.apiKey,
+        httpOptions: { apiVersion: req.apiVersion },
+      });
 
   const session = await ai.live.connect({
     model: req.model,
@@ -83,6 +103,9 @@ export function buildGeminiLiveConnectConfig(params: {
   systemInstruction: string;
   thinkingLevel: ThinkingLevel;
   speechConfig: LiveConnectConfig['speechConfig'];
+  avatarEngine?: AvatarEngine;
+  avatarConfig?: AvatarConfig;
+  model?: string;
 }): LiveConnectConfig {
   const startSensitivity =
     params.serverConfig.vadStartSensitivity === 'START_SENSITIVITY_LOW'
@@ -94,13 +117,14 @@ export function buildGeminiLiveConnectConfig(params: {
       ? EndSensitivity.END_SENSITIVITY_LOW
       : EndSensitivity.END_SENSITIVITY_HIGH;
 
-  return {
-    responseModalities: [Modality.AUDIO],
+  const isGoogleLiveAvatar = params.avatarEngine === 'google-live-avatar';
+  const targetModel = params.model ?? params.serverConfig.geminiLiveModel;
+  const supportsThinkingConfig = !isGoogleLiveAvatar && /gemini-4/i.test(targetModel);
+
+  const liveConfig: LiveConnectConfig = {
+    responseModalities: isGoogleLiveAvatar ? [Modality.VIDEO] : [Modality.AUDIO],
     systemInstruction: params.systemInstruction,
     speechConfig: params.speechConfig,
-    thinkingConfig: {
-      thinkingLevel: mapThinkingLevelToGenAI(params.thinkingLevel),
-    },
     inputAudioTranscription: {},
     outputAudioTranscription: {},
     realtimeInputConfig: {
@@ -114,6 +138,18 @@ export function buildGeminiLiveConnectConfig(params: {
       },
     },
   };
+
+  if (supportsThinkingConfig) {
+    liveConfig.thinkingConfig = {
+      thinkingLevel: mapThinkingLevelToGenAI(params.thinkingLevel),
+    };
+  }
+
+  if (isGoogleLiveAvatar && params.avatarConfig) {
+    liveConfig.avatarConfig = params.avatarConfig;
+  }
+
+  return liveConfig;
 }
 
 export interface BridgeOutputSink {
@@ -146,14 +182,18 @@ export class GeminiLiveBridge {
   private session: LiveSessionHandle | null = null;
   private state: SessionState = 'idle';
   private activeModel = '';
+  private activeEngine: AvatarEngine = 'local-webgl';
+  private activeGoogleAvatarMode?: GoogleAvatarMode;
+  private activeGoogleAvatarName?: string;
   private activeVoiceId = '';
   private activeVoiceMode: 'voice-sample' | 'preset-voice' = 'preset-voice';
   private activeVoiceModeNote = '';
   private activeThinkingLevel: ThinkingLevel = 'low';
+  private voiceConsentVerified = false;
 
   private readyEmitted = false;
   private stopping = false;
-  private turnFirstAudioSent = false;
+  private turnFirstMediaSent = false;
   private lastUserActivityAt: number | null = null;
   private suppressGenerationAudio = false;
 
@@ -191,9 +231,13 @@ export class GeminiLiveBridge {
     this.sink.sendJson({
       type: 'session.ready',
       model: this.activeModel,
+      avatarEngine: this.activeEngine,
+      ...(this.activeGoogleAvatarMode ? { googleAvatarMode: this.activeGoogleAvatarMode } : {}),
+      ...(this.activeGoogleAvatarName ? { googleAvatarName: this.activeGoogleAvatarName } : {}),
       voiceId: this.activeVoiceId,
       voiceMode: this.activeVoiceMode,
       voiceModeNote: this.activeVoiceModeNote,
+      ...(this.voiceConsentVerified ? { voiceConsentVerified: true } : {}),
       thinkingLevel: this.activeThinkingLevel,
       outputSampleRate: OUTPUT_SAMPLE_RATE,
     });
@@ -207,30 +251,37 @@ export class GeminiLiveBridge {
 
     this.stopping = false;
     this.readyEmitted = false;
-    this.turnFirstAudioSent = false;
+    this.turnFirstMediaSent = false;
     this.lastUserActivityAt = null;
     this.suppressGenerationAudio = false;
+    this.voiceConsentVerified = false;
 
-    if (!this.config.geminiApiKey) {
-      await hydrateGeminiApiKey(this.config, {
-        cache: this.secretCache,
-        fetcher: this.secretFetcher,
-      });
-    }
+    const avatarEngine = startConfig?.avatarEngine
+      ? normalizeAvatarEngine(startConfig.avatarEngine)
+      : this.config.defaultAvatarEngine;
+    const isGoogleLiveAvatar = avatarEngine === 'google-live-avatar';
+    const useVertexAi = isGoogleLiveAvatar && this.config.googleLiveAvatarUseVertex;
 
-    if (this.stopping) {
-      return;
-    }
+    if (!useVertexAi) {
+      if (!this.config.geminiApiKey) {
+        await hydrateGeminiApiKey(this.config, {
+          cache: this.secretCache,
+          fetcher: this.secretFetcher,
+        });
+      }
 
-    if (!this.config.geminiApiKey) {
-      this.setState('error');
-      this.sink.sendJson({
-        type: 'error',
-        code: 'MISSING_API_KEY',
-        message:
-          'GEMINI_API_KEY is not configured and could not be loaded from GCP Secret Manager. Add GEMINI_API_KEY to .env or authenticate gcloud for GCP Secret Manager, then restart the server.',
-      });
-      return;
+      if (this.stopping) return;
+
+      if (!this.config.geminiApiKey) {
+        this.setState('error');
+        this.sink.sendJson({
+          type: 'error',
+          code: 'MISSING_API_KEY',
+          message:
+            'GEMINI_API_KEY is not configured and could not be loaded from GCP Secret Manager. Add GEMINI_API_KEY to .env or authenticate gcloud for GCP Secret Manager, then restart the server.',
+        });
+        return;
+      }
     }
 
     this.setState('connecting');
@@ -250,6 +301,53 @@ export class GeminiLiveBridge {
       return;
     }
 
+    let avatarConfig: AvatarConfig | undefined;
+    let googleAvatarMode: GoogleAvatarMode | undefined;
+    let googleAvatarName: string | undefined;
+
+    if (isGoogleLiveAvatar) {
+      googleAvatarMode = startConfig?.googleAvatarMode
+        ? normalizeGoogleAvatarMode(startConfig.googleAvatarMode)
+        : this.config.googleLiveAvatarMode;
+      googleAvatarName = startConfig?.googleAvatarName?.trim() || this.config.googleLiveAvatarName;
+
+      if (googleAvatarMode === 'prebuilt') {
+        avatarConfig = { avatarName: googleAvatarName };
+      } else {
+        const activePhoto = this.mediaStore.getActiveAvatar();
+        if (!activePhoto) {
+          this.setState('error');
+          this.sink.sendJson({
+            type: 'error',
+            code: 'AVATAR_NOT_FOUND',
+            message:
+              'No headshot portrait available for Google Live Avatar custom-photo mode. Upload an avatar or switch to Prebuilt mode.',
+          });
+          return;
+        }
+        try {
+          const prepared = await prepareCustomizedAvatarPortrait(activePhoto.filePath);
+          if (this.stopping) return;
+          avatarConfig = {
+            customizedAvatar: {
+              imageMimeType: prepared.imageMimeType,
+              imageData: prepared.imageData,
+            },
+          };
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'Failed to prepare 9:16 portrait for Google Live Avatar.';
+          this.setState('error');
+          this.sink.sendJson({
+            type: 'error',
+            code: 'AVATAR_PREP_FAILED',
+            message,
+          });
+          return;
+        }
+      }
+    }
+
     const thinkingLevel = startConfig?.thinkingLevel
       ? normalizeThinkingLevel(startConfig.thinkingLevel)
       : this.config.thinkingLevel;
@@ -257,24 +355,37 @@ export class GeminiLiveBridge {
     const voice = resolveVoiceConfig(this.config, this.mediaStore, {
       voiceId: startConfig?.voiceId,
       useVoiceSample: startConfig?.useVoiceSample,
+      avatarEngine,
     });
 
-    this.activeModel = this.config.geminiLiveModel;
+    this.activeEngine = avatarEngine;
+    this.activeGoogleAvatarMode = googleAvatarMode;
+    this.activeGoogleAvatarName = googleAvatarName;
+    this.activeModel = isGoogleLiveAvatar
+      ? this.config.googleLiveAvatarModel
+      : this.config.geminiLiveModel;
     this.activeVoiceId = voice.voiceId;
     this.activeVoiceMode = voice.voiceMode;
     this.activeVoiceModeNote = voice.voiceModeNote;
     this.activeThinkingLevel = thinkingLevel;
+    this.voiceConsentVerified = voice.usedCachedConsentSignature;
 
     const liveConfig = buildGeminiLiveConnectConfig({
       serverConfig: this.config,
       systemInstruction,
       thinkingLevel,
       speechConfig: voice.speechConfig,
+      avatarEngine,
+      avatarConfig,
+      model: this.activeModel,
     });
 
     try {
       const session = await this.sessionFactory({
-        apiKey: this.config.geminiApiKey,
+        useVertexAi,
+        gcpProjectId: this.config.gcpProjectId,
+        gcpLocation: this.config.gcpLocation,
+        apiKey: useVertexAi ? undefined : this.config.geminiApiKey,
         apiVersion: this.config.geminiApiVersion,
         model: this.activeModel,
         config: liveConfig,
@@ -307,16 +418,18 @@ export class GeminiLiveBridge {
               return;
             }
             const code = typeof closeEvent?.code === 'number' ? closeEvent.code : 1006;
-            const reason =
+            const rawReason =
               typeof closeEvent?.reason === 'string' && closeEvent.reason.trim()
                 ? closeEvent.reason.trim()
                 : `Gemini Live connection closed (code ${code}).`;
+
             if (code !== 1000) {
+              const classified = this.classifyCloseError(code, rawReason);
               this.setState('error');
               this.sink.sendJson({
                 type: 'error',
-                code: 'GEMINI_DISCONNECTED',
-                message: reason,
+                code: classified.code,
+                message: classified.message,
               });
             } else {
               this.setState('idle');
@@ -331,8 +444,9 @@ export class GeminiLiveBridge {
       }
 
       this.session = session;
-      // If the upstream session already received setupComplete during connect(), reflect it immediately
-      if ((session as Session).setupComplete) {
+      const setupComplete = (session as Session).setupComplete;
+      if (setupComplete) {
+        this.captureConsentSignature(setupComplete.voiceConsentSignature?.signature);
         this.emitReadyIfNeeded();
       }
     } catch (err) {
@@ -350,23 +464,80 @@ export class GeminiLiveBridge {
     }
   }
 
+  private captureConsentSignature(signature?: string): void {
+    if (signature && signature.trim()) {
+      this.mediaStore.setCachedConsentSignature(signature);
+      this.voiceConsentVerified = true;
+    }
+  }
+
+  private classifyCloseError(
+    wsCode: number,
+    rawReason: string
+  ): { code: string; message: string } {
+    if (/agent platform api|aiplatform|has not been used.*disabled/i.test(rawReason)) {
+      return {
+        code: 'VERTEX_API_DISABLED',
+        message: `Vertex AI / Agent Platform API is not enabled on GCP project "${this.config.gcpProjectId}". Enable aiplatform.googleapis.com (and ensure Live Avatar access) or switch to Anam.ai or Local WebGL. (${rawReason})`,
+      };
+    }
+
+    if (
+      this.activeEngine === 'google-live-avatar' &&
+      (wsCode === 1007 || /avatar_config|customizedAvatar|allowlist/i.test(rawReason))
+    ) {
+      return {
+        code: 'GOOGLE_AVATAR_NOT_ALLOWLISTED',
+        message: `Google Cloud Native Live Avatar rejected this configuration (code ${wsCode}): ${rawReason}. Custom photo avatars require enterprise Vertex AI allowlisting — try Prebuilt mode or switch to Anam.ai / Local WebGL.`,
+      };
+    }
+
+    if (/consent|vr_takedown|replicated/i.test(rawReason)) {
+      this.mediaStore.clearCachedConsentSignature();
+      return {
+        code: 'VOICE_CONSENT_VERIFICATION_FAILED',
+        message: `Gemini voice consent verification failed: ${rawReason}. Re-record the exact verbatim consent phrase in the Voice Cloning Studio or switch to a preset voice.`,
+      };
+    }
+
+    return {
+      code: 'GEMINI_DISCONNECTED',
+      message: rawReason,
+    };
+  }
+
+  private emitFirstTurnMediaMetrics(): void {
+    if (this.turnFirstMediaSent) return;
+    this.turnFirstMediaSent = true;
+    this.setState('speaking');
+    const ttfbMs =
+      this.lastUserActivityAt !== null
+        ? Math.max(0, Date.now() - this.lastUserActivityAt)
+        : undefined;
+    this.sink.sendJson({
+      type: 'metrics',
+      ...(ttfbMs !== undefined ? { ttfbMs } : {}),
+      model: this.activeModel,
+    });
+  }
+
   private handleGeminiMessage(msg: LiveServerMessage): void {
     if (this.stopping) return;
 
     if (msg.setupComplete) {
+      this.captureConsentSignature(msg.setupComplete.voiceConsentSignature?.signature);
       this.emitReadyIfNeeded();
     }
 
     const content = msg.serverContent;
     if (!content) return;
 
-    // Ensure session.ready is emitted before any server content even if a relay omits setupComplete
     this.emitReadyIfNeeded();
 
     // 1. Server-side VAD barge-in interruption (START_OF_ACTIVITY_INTERRUPTS)
     if (content.interrupted) {
       this.suppressGenerationAudio = false;
-      this.turnFirstAudioSent = false;
+      this.turnFirstMediaSent = false;
       this.lastUserActivityAt = Date.now();
       this.sink.sendJson({ type: 'interrupted', reason: 'barge-in' });
       this.setState('listening');
@@ -410,31 +581,29 @@ export class GeminiLiveBridge {
       }
     }
 
-    // 4. Native 24kHz PCM audio output stream
+    // 4. Native audio (24kHz PCM) & Google Live Avatar video stream chunks
     if (content.modelTurn?.parts && !this.suppressGenerationAudio) {
       for (const part of content.modelTurn.parts) {
-        // Never leak internal thought tokens to audio or transcripts
         if (part.thought) continue;
 
         const inline = part.inlineData;
-        if (inline?.data && (!inline.mimeType || inline.mimeType.startsWith('audio/'))) {
+        if (!inline?.data) continue;
+
+        const mime = (inline.mimeType ?? '').toLowerCase();
+        if (!mime || mime.startsWith('audio/')) {
           const pcmBuffer = Buffer.from(inline.data, 'base64');
           if (pcmBuffer.length > 0) {
-            if (!this.turnFirstAudioSent) {
-              this.turnFirstAudioSent = true;
-              this.setState('speaking');
-              const ttfbMs =
-                this.lastUserActivityAt !== null
-                  ? Math.max(0, Date.now() - this.lastUserActivityAt)
-                  : undefined;
-              this.sink.sendJson({
-                type: 'metrics',
-                ...(ttfbMs !== undefined ? { ttfbMs } : {}),
-                model: this.activeModel,
-              });
-            }
+            this.emitFirstTurnMediaMetrics();
             this.sink.sendAudioPcm(pcmBuffer);
           }
+        } else if (mime.startsWith('video/') || mime.startsWith('image/')) {
+          this.emitFirstTurnMediaMetrics();
+          this.sink.sendJson({
+            type: 'video.chunk',
+            mimeType: inline.mimeType || mime,
+            data: inline.data,
+            timestampMs: Date.now(),
+          });
         }
       }
     }
@@ -442,7 +611,7 @@ export class GeminiLiveBridge {
     // 5. Turn completion
     if (content.turnComplete) {
       this.suppressGenerationAudio = false;
-      this.turnFirstAudioSent = false;
+      this.turnFirstMediaSent = false;
       this.lastUserActivityAt = null;
       this.sink.sendJson({ type: 'turn.complete' });
       this.setState('listening');
@@ -452,8 +621,6 @@ export class GeminiLiveBridge {
   sendAudioPcm(pcm16kChunk: Buffer): void {
     if (!this.session || this.stopping || pcm16kChunk.length === 0) return;
 
-    // Only anchor TTFB timing from actual vocal activity while listening; never overwrite
-    // timing during `thinking`/`speaking` or clear `suppressGenerationAudio` on ambient mic frames.
     if (
       this.state === 'listening' &&
       computePcm16Rms(pcm16kChunk) >= VOICE_ACTIVITY_RMS_THRESHOLD
@@ -493,7 +660,7 @@ export class GeminiLiveBridge {
     }
 
     this.suppressGenerationAudio = false;
-    this.turnFirstAudioSent = false;
+    this.turnFirstMediaSent = false;
     this.lastUserActivityAt = Date.now();
     this.sink.sendJson({ type: 'transcript.input', text: trimmed, finished: true });
     this.setState('thinking');
@@ -517,13 +684,10 @@ export class GeminiLiveBridge {
   interrupt(): void {
     if (!this.session || this.stopping) return;
 
-    // Only suppress remaining in-flight audio frames when a generation is actively
-    // in progress (`speaking` or `thinking`); interrupting while already `listening`
-    // must never swallow the next model turn.
     if (this.state === 'speaking' || this.state === 'thinking') {
       this.suppressGenerationAudio = true;
     }
-    this.turnFirstAudioSent = false;
+    this.turnFirstMediaSent = false;
     this.lastUserActivityAt = null;
 
     this.sink.sendJson({ type: 'interrupted', reason: 'client' });
@@ -542,9 +706,10 @@ export class GeminiLiveBridge {
       }
     }
     this.readyEmitted = false;
-    this.turnFirstAudioSent = false;
+    this.turnFirstMediaSent = false;
     this.lastUserActivityAt = null;
     this.suppressGenerationAudio = false;
+    this.voiceConsentVerified = false;
     this.setState('idle');
   }
 }

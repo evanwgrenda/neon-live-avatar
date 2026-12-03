@@ -200,3 +200,44 @@ export async function hydrateGeminiApiKey(
 
   return { apiKey: '', source: 'none' };
 }
+
+/**
+ * Resolves `ANAM_API_KEY` with the same precedence and zero-echo security rules:
+ *   1. Explicit `process.env` / `.env` (`config.anamApiKey`)
+ *   2. GCP Secret Manager fallback (`GCP_PROJECT_ID` + `ANAM_API_KEY_SECRET`), cached in memory
+ *   3. Clean fallback to empty string so callers surface `MISSING_ANAM_KEY`
+ */
+export async function hydrateAnamApiKey(
+  config: ServerConfig,
+  options?: {
+    cache?: SecretCache;
+    fetcher?: SecretFetcher;
+  }
+): Promise<HydrateApiKeyResult> {
+  if (config.anamApiKey.trim()) {
+    return { apiKey: config.anamApiKey.trim(), source: 'env' };
+  }
+
+  if (!config.gcpSecretManagerEnabled) {
+    return { apiKey: '', source: 'none' };
+  }
+
+  const projectId = config.gcpProjectId.trim();
+  const secretName = config.anamApiKeySecret.trim();
+  if (!isValidGcpProjectId(projectId) || !isValidSecretName(secretName)) {
+    return { apiKey: '', source: 'none' };
+  }
+
+  const fetcher = options?.fetcher ?? fetchSecretFromGcp;
+  const cacheKey = `${projectId}:${secretName}`;
+  const value = options?.cache
+    ? await options.cache.getOrFetch(cacheKey, () => fetcher({ projectId, secretName }))
+    : await fetcher({ projectId, secretName }).catch(() => null);
+
+  if (value && value.trim()) {
+    config.anamApiKey = value.trim();
+    return { apiKey: config.anamApiKey, source: 'gcp-secret-manager' };
+  }
+
+  return { apiKey: '', source: 'none' };
+}

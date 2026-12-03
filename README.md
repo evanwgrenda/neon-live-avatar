@@ -75,7 +75,8 @@ npm run dev
 | Variable | Default | Description |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | *(required for live voice)* | Google AI Studio / Gemini API key (or loaded automatically from GCP Secret Manager) |
-| `GCP_PROJECT_ID` | `neon-christmas-2026` | GCP project ID used for Secret Manager fallback when `GEMINI_API_KEY` is unset |
+| `GCP_PROJECT_ID` | `neon-christmas-2026` | GCP project ID used for Secret Manager fallback and Vertex AI Live Avatars |
+| `GCP_LOCATION` | `us-central1` | Vertex AI region for Google Cloud Native Live Avatars |
 | `GEMINI_API_KEY_SECRET` | `GEMINI_API_KEY` | Secret name in GCP Secret Manager containing the Gemini API key |
 | `GCP_SECRET_MANAGER_ENABLED` | `true` | Enable (`true`) or disable (`false`) automatic GCP Secret Manager fallback |
 | `GEMINI_LIVE_MODEL` | `gemini-4-live` | Gemini 4 Live API native audio model ID |
@@ -83,22 +84,38 @@ npm run dev
 | `GEMINI_VOICE_ID` | `Charon` | Native Gemini Live preset voice (`Charon`, `Puck`, `Orus`, `Fenrir`, `Kore`, `Aoede`, `Zephyr`) |
 | `GEMINI_REPLICATED_VOICE_ID` | *(empty)* | Optional Tier-3 Gemini replicated voice ID (`voice_...` / `voicekey_...`) |
 | `GEMINI_THINKING_LEVEL` | `low` | Adjustable Gemini 4 Live thinking depth (`minimal`, `low`, `medium`, `high`) |
+| `AVATAR_ENGINE` | `local-webgl` | Default avatar renderer: `local-webgl`, `google-live-avatar`, or `anam` |
+| `GOOGLE_LIVE_AVATAR_USE_VERTEX` | `true` | Route `google-live-avatar` through Vertex AI ADC (`aiplatform.googleapis.com`) |
+| `GOOGLE_LIVE_AVATAR_MODEL` | `gemini-3.8-live` | Vertex AI Live Avatar model ID (`Modality.VIDEO` + `avatarConfig`) |
+| `GOOGLE_LIVE_AVATAR_MODE` | `custom-photo` | Google Live Avatar mode (`custom-photo` auto-fitted to 704×1280 9:16 JPEG, or `prebuilt`) |
+| `GOOGLE_LIVE_AVATAR_NAME` | `Ben` | Default prebuilt Google Live Avatar name when `prebuilt` mode is selected |
+| `ANAM_API_KEY` | *(empty)* | Anam.ai API key (env, `.env`, or GCP Secret Manager via `ANAM_API_KEY_SECRET`) |
+| `ANAM_API_KEY_SECRET` | `ANAM_API_KEY` | Optional GCP Secret Manager secret name for `ANAM_API_KEY` |
+| `ANAM_AVATAR_ID` | *(empty)* | Anam Lab Avatar ID for Audio Passthrough (`cara-4` @ native 24 kHz PCM) |
+| `ANAM_AVATAR_MODEL` | `cara-4` | Anam avatar model used when minting ephemeral session tokens |
 | `KNOWLEDGE_BASE_PATH` | `/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts` | `.ts`, `.md`, `.txt`, `.json` file or directory dynamically parsed into persona context |
 | `PERSONA_DIRECTIVES_PATH` | `knowledge/persona-directives.md` | Optional editable Markdown file injected at high priority for conversational opener, tone, and active vs. past chapter framing (auto-reloads on edit; set `none` to disable) |
 | `HEADSHOT_PATH` | `/Users/volpicel/AGY/drops/personal-website/public/evan.jpg` | Default portrait image served at `/api/avatar-image` |
-| `VOICE_SAMPLE_PATH` | *(empty)* | Optional local WAV reference audio clip |
-| `VOICE_CONSENT_PATH` | *(empty)* | Optional local WAV verbal consent recording paired with `VOICE_SAMPLE_PATH` for Gemini `ReplicatedVoiceConfig` |
+| `VOICE_SAMPLE_PATH` | *(empty)* | Optional local 24 kHz 16-bit signed LE mono WAV voice reference clip |
+| `VOICE_CONSENT_PATH` | *(empty)* | Optional local 24 kHz 16-bit signed LE mono WAV verbal consent recording paired with `VOICE_SAMPLE_PATH` |
 | `VAD_SILENCE_DURATION_MS` | `500` | Server-side VAD silence duration before end-of-speech |
 | `VAD_PREFIX_PADDING_MS` | `40` | Server-side VAD prefix padding before speech onset |
 | `PORT` | `3001` | Backend HTTP + WebSocket port |
 
-### Voice Replication & Fallback Behavior (Zero Mocking)
+### Pluggable Avatar Engines (`Local WebGL` · `Anam.ai` · `Google Live`)
 
-Gemini 4 Live (`gemini-4-live`) supports custom replicated voices under Google's safety & consent framework in two real modes:
-1. **Verified Replicated Voice Profile (`GEMINI_REPLICATED_VOICE_ID`):** Pass a `voice_...` or `voicekey_...` identifier created via `POST /v1beta/voices` (requires Tier-3 API project access).
-2. **Inline `ReplicatedVoiceConfig`:** Provide both a 24 kHz 16-bit WAV reference clip (`VOICE_SAMPLE_PATH` or uploaded `voice.wav`) **and** a matching verbal consent WAV (`VOICE_CONSENT_PATH`).
+1. **Local WebGL2 (`local-webgl` — default, zero extra keys):** Renders Evan's actual headshot with MediaPipe 478 facial landmarks and WebGL2 lip-sync driven by Gemini 4 Live 24 kHz PCM audio.
+2. **Anam.ai Audio Passthrough (`anam`):** Uses Gemini 4 Live as the brain & native voice and pipes 24 kHz Int16 LE mono PCM audio directly into Anam's WebRTC avatar (`POST /api/anam/session-token` -> `@anam-ai/js-sdk` `createAgentAudioInputStream({ encoding: 'pcm_s16le', sampleRate: 24000, channels: 1 })`). Requires `ANAM_API_KEY` and `ANAM_AVATAR_ID` from Anam Lab.
+3. **Google Cloud Native Live Avatars (`google-live-avatar`):** Connects to Vertex AI `gemini-3.8-live` with `responseModalities: [Modality.VIDEO]` and `avatarConfig` (auto-fitting your active headshot to 704×1280 9:16 JPEG for `custom-photo`, or choosing a prebuilt avatar such as `Ben`). Requires `aiplatform.googleapis.com` enabled on `GCP_PROJECT_ID` (and enterprise allowlisting for `custom-photo`).
 
-If you upload a single reference audio clip in the UI without a consent clip or Tier-3 replicated voice ID, the server stores your clip cleanly in gitignored `server/uploads/` and transparently falls back to the selected native Gemini 4 Live preset voice (`GEMINI_VOICE_ID`) with a clear status note — never faking or mocking voice cloning.
+### Native Gemini 4 Live Voice Replication (Zero Mocking)
+
+Gemini 4 Live (`gemini-4-live`, Developer API `v1beta`) supports inline `VoiceConfig.replicatedVoiceConfig` directly from the browser **Voice Cloning Studio** (or via `.env`):
+1. **Voice Reference Sample (`POST /api/upload/voice`):** 10–30s recording encoded as **24 kHz 16-bit signed LE mono PCM WAV** (`server/uploads/voice.wav`).
+2. **Verbal Consent Clip (`POST /api/upload/consent`):** Same speaker reciting Google's verbatim consent statement, encoded as **24 kHz 16-bit signed LE mono PCM WAV** (`server/uploads/consent.wav`):
+   > *"I am the owner of this voice and have consented to the creation of a synthetic model of my voice through the use of Google Cloud."*
+3. When Gemini returns `setupComplete.voiceConsentSignature`, the server caches the verified signature in memory for subsequent turns to minimize handshake latency.
+4. If only one clip is saved (or a non-24 kHz WAV format is uploaded), the server transparently falls back to the selected native Gemini preset voice (`GEMINI_VOICE_ID`) with a clear diagnostic note — never faking or mocking voice cloning.
 
 ---
 
@@ -120,5 +137,7 @@ npm run test:live   # Optional real Gemini 4 Live API smoke test (runs when GEMI
 - `GET /api/persona` — Dynamically parsed bio, focus areas, metrics, fact count, avatar URL, available voices
 - `GET /api/avatar-image` — Active portrait stream (`Cache-Control: no-store`)
 - `POST /api/upload/avatar` / `DELETE /api/upload/avatar` — Upload (JPEG/PNG/WebP <= 10 MB, magic-byte verified) or revert headshot
-- `POST /api/upload/voice` / `DELETE /api/upload/voice` — Upload (WAV/MP3/WebM/M4A <= 15 MB, magic-byte verified) or clear voice clip
-- `WS /ws/live` — Bidirectional JSON control frames (`session.start`, `session.stop`, `client.interrupt`, `text.turn` -> `session.ready`, `state`, `transcript.input`, `transcript.output`, `interrupted`, `turn.complete`, `metrics`, `error`) + binary Int16 PCM streams (16 kHz up, 24 kHz down)
+- `POST /api/upload/voice` / `DELETE /api/upload/voice` — Upload (WAV/MP3/WebM/M4A <= 15 MB, magic-byte & WAV RIFF verified) or clear voice clip
+- `POST /api/upload/consent` / `DELETE /api/upload/consent` — Upload (strict 24 kHz 16-bit LE mono PCM WAV <= 15 MB) or clear verbal consent recording
+- `POST /api/anam/session-token` — Mint short-lived ephemeral Anam.ai Audio Passthrough session token (server-side `ANAM_API_KEY`, never leaked to browser)
+- `WS /ws/live` — Bidirectional JSON control frames (`session.start`, `session.stop`, `client.interrupt`, `text.turn` -> `session.ready`, `state`, `transcript.input`, `transcript.output`, `video.chunk`, `interrupted`, `turn.complete`, `metrics`, `error`) + binary Int16 PCM streams (16 kHz up, 24 kHz down)
