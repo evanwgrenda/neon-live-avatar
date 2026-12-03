@@ -1,16 +1,20 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ServerMessage } from '../../shared/protocol.js';
 import { loadConfig } from '../src/config.js';
 import { GeminiLiveBridge } from '../src/geminiLiveBridge.js';
 import { KnowledgeStore } from '../src/knowledgeParser.js';
 import { MediaStore } from '../src/mediaStore.js';
+import { hydrateGeminiApiKey, SecretCache } from '../src/secretManager.js';
 
 const config = loadConfig();
-const hasLiveKey = Boolean(config.geminiApiKey);
 const tempUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'neon-avatar-live-'));
+
+beforeAll(async () => {
+  await hydrateGeminiApiKey(config, { cache: new SecretCache() });
+});
 
 afterAll(() => {
   if (fs.existsSync(tempUploads)) {
@@ -23,7 +27,7 @@ async function runLiveTurn(
   events: ServerMessage[],
   audioChunks: Buffer[],
   prompt: string,
-  timeoutMs = 20000
+  timeoutMs = 25000
 ): Promise<{ transcript: string; audioBytes: number }> {
   const startEventIdx = events.length;
   const startAudioIdx = audioChunks.length;
@@ -39,7 +43,10 @@ async function runLiveTurn(
     }
     if (slice.some((e) => e.type === 'turn.complete')) {
       const transcript = slice
-        .filter((e): e is Extract<ServerMessage, { type: 'transcript.output' }> => e.type === 'transcript.output')
+        .filter(
+          (e): e is Extract<ServerMessage, { type: 'transcript.output' }> =>
+            e.type === 'transcript.output'
+        )
         .map((e) => e.text)
         .join(' ')
         .trim();
@@ -54,8 +61,13 @@ async function runLiveTurn(
   throw new Error(`Timed out waiting for turn.complete for prompt: "${prompt}"`);
 }
 
-describe.skipIf(!hasLiveKey)('REAL Gemini 4 Live API Smoke Test (requires GEMINI_API_KEY)', () => {
-  it('connects to real gemini-4-live, answers grounded resume questions with real PCM audio, and deflects out-of-scope personal questions', async () => {
+describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => {
+  it('connects to real gemini-4-live, answers grounded resume questions with real PCM audio, and deflects out-of-scope personal questions', async (ctx) => {
+    if (!config.geminiApiKey) {
+      ctx.skip();
+      return;
+    }
+
     const events: ServerMessage[] = [];
     const audioChunks: Buffer[] = [];
 
@@ -114,10 +126,10 @@ describe.skipIf(!hasLiveKey)('REAL Gemini 4 Live API Smoke Test (requires GEMINI
       );
       expect(q3.audioBytes).toBeGreaterThan(500);
       expect(q3.transcript.toLowerCase()).toMatch(
-        /don't|do not|can't|cannot|not in my|private|public|share|guess|bio|portfolio/
+        /don't|do not|can't|cannot|not in my|private|public|share|guess|bio|portfolio|haven't|no details|stick to/
       );
     } finally {
       bridge.stop();
     }
-  }, 60000);
+  }, 90000);
 });

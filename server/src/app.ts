@@ -28,6 +28,12 @@ import {
   MediaStore,
   MediaValidationError,
 } from './mediaStore.js';
+import {
+  hydrateGeminiApiKey,
+  SecretCache,
+  type ApiKeySource,
+  type SecretFetcher,
+} from './secretManager.js';
 import { resolveVoiceConfig } from './voiceResolver.js';
 
 export interface CreateAvatarServerOptions {
@@ -35,6 +41,7 @@ export interface CreateAvatarServerOptions {
   knowledgeStore?: KnowledgeStore;
   mediaStore?: MediaStore;
   sessionFactory?: LiveSessionFactory;
+  secretFetcher?: SecretFetcher;
 }
 
 export interface AvatarServerInstance {
@@ -44,6 +51,7 @@ export interface AvatarServerInstance {
   config: ServerConfig;
   knowledgeStore: KnowledgeStore;
   mediaStore: MediaStore;
+  getApiKeySource: () => ApiKeySource;
   start: (port?: number, host?: string) => Promise<{ port: number; host: string }>;
   close: () => Promise<void>;
 }
@@ -123,6 +131,8 @@ function extractUploadedBuffer(req: Request): Buffer | null {
 
 export function createAvatarServer(options: CreateAvatarServerOptions = {}): AvatarServerInstance {
   const config = options.config ?? loadConfig();
+  const secretCache = new SecretCache();
+  let apiKeySource: ApiKeySource = config.geminiApiKey ? 'env' : 'none';
   const knowledgeStore = options.knowledgeStore ?? new KnowledgeStore(config.knowledgeBasePath);
   const mediaStore =
     options.mediaStore ??
@@ -406,6 +416,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
             mediaStore,
             sink: { sendJson, sendAudioPcm },
             sessionFactory: options.sessionFactory,
+            secretCache,
+            secretFetcher: options.secretFetcher,
           });
           void bridge.start(parsed.config);
           break;
@@ -470,6 +482,12 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     port = config.port,
     host = config.host
   ): Promise<{ port: number; host: string }> => {
+    const hydrated = await hydrateGeminiApiKey(config, {
+      cache: secretCache,
+      fetcher: options.secretFetcher,
+    });
+    apiKeySource = hydrated.source;
+
     await new Promise<void>((resolve, reject) => {
       const onError = (err: Error) => {
         httpServer.off('listening', onListening);
@@ -509,6 +527,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     config,
     knowledgeStore,
     mediaStore,
+    getApiKeySource: () => apiKeySource,
     start,
     close,
   };

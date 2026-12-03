@@ -22,6 +22,11 @@ import { normalizeThinkingLevel, type ServerConfig } from './config.js';
 import type { KnowledgeStore } from './knowledgeParser.js';
 import type { MediaStore } from './mediaStore.js';
 import { buildPersonaSystemInstruction } from './promptBuilder.js';
+import {
+  hydrateGeminiApiKey,
+  type SecretCache,
+  type SecretFetcher,
+} from './secretManager.js';
 import { resolveVoiceConfig } from './voiceResolver.js';
 
 export interface LiveSessionHandle {
@@ -135,6 +140,8 @@ export class GeminiLiveBridge {
   private readonly mediaStore: MediaStore;
   private readonly sink: BridgeOutputSink;
   private readonly sessionFactory: LiveSessionFactory;
+  private readonly secretCache?: SecretCache;
+  private readonly secretFetcher?: SecretFetcher;
 
   private session: LiveSessionHandle | null = null;
   private state: SessionState = 'idle';
@@ -156,12 +163,16 @@ export class GeminiLiveBridge {
     mediaStore: MediaStore;
     sink: BridgeOutputSink;
     sessionFactory?: LiveSessionFactory;
+    secretCache?: SecretCache;
+    secretFetcher?: SecretFetcher;
   }) {
     this.config = options.config;
     this.knowledgeStore = options.knowledgeStore;
     this.mediaStore = options.mediaStore;
     this.sink = options.sink;
     this.sessionFactory = options.sessionFactory ?? createGeminiLiveSession;
+    this.secretCache = options.secretCache;
+    this.secretFetcher = options.secretFetcher;
   }
 
   getState(): SessionState {
@@ -201,12 +212,23 @@ export class GeminiLiveBridge {
     this.suppressGenerationAudio = false;
 
     if (!this.config.geminiApiKey) {
+      await hydrateGeminiApiKey(this.config, {
+        cache: this.secretCache,
+        fetcher: this.secretFetcher,
+      });
+    }
+
+    if (this.stopping) {
+      return;
+    }
+
+    if (!this.config.geminiApiKey) {
       this.setState('error');
       this.sink.sendJson({
         type: 'error',
         code: 'MISSING_API_KEY',
         message:
-          'GEMINI_API_KEY is not configured. Copy .env.example to .env, add your Gemini API key, and restart the server.',
+          'GEMINI_API_KEY is not configured and could not be loaded from GCP Secret Manager. Add GEMINI_API_KEY to .env or authenticate gcloud for GCP Secret Manager, then restart the server.',
       });
       return;
     }

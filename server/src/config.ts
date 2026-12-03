@@ -25,6 +25,8 @@ dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
 export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
+export const DEFAULT_GCP_PROJECT_ID = 'neon-christmas-2026';
+export const DEFAULT_GEMINI_API_KEY_SECRET = 'GEMINI_API_KEY';
 
 export const DEFAULT_KNOWLEDGE_BASE_PATH =
   '/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts';
@@ -77,6 +79,9 @@ export interface ServerConfig {
   port: number;
   host: string;
   geminiApiKey: string;
+  gcpProjectId: string;
+  geminiApiKeySecret: string;
+  gcpSecretManagerEnabled: boolean;
   geminiLiveModel: string;
   geminiApiVersion: string;
   geminiVoiceId: string;
@@ -137,10 +142,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ? 'END_SENSITIVITY_LOW'
       : 'END_SENSITIVITY_HIGH';
 
+  const smFlag = (env.GCP_SECRET_MANAGER_ENABLED ?? 'true').trim().toLowerCase();
+  const gcpSecretManagerEnabled = smFlag !== 'false' && smFlag !== '0' && smFlag !== 'off';
+
   return {
     port,
     host: env.HOST?.trim() || '127.0.0.1',
     geminiApiKey: (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? '').trim(),
+    gcpProjectId: env.GCP_PROJECT_ID?.trim() || DEFAULT_GCP_PROJECT_ID,
+    geminiApiKeySecret: env.GEMINI_API_KEY_SECRET?.trim() || DEFAULT_GEMINI_API_KEY_SECRET,
+    gcpSecretManagerEnabled,
     geminiLiveModel: env.GEMINI_LIVE_MODEL?.trim() || DEFAULT_GEMINI_LIVE_MODEL,
     geminiApiVersion: env.GEMINI_API_VERSION?.trim() || 'v1beta',
     geminiVoiceId: env.GEMINI_VOICE_ID?.trim() || DEFAULT_GEMINI_VOICE_ID,

@@ -11,7 +11,7 @@ async function main(): Promise<void> {
     `[neon-live-avatar] Persona loaded: ${persona.name} (${persona.factCount} facts from ${persona.knowledgeSource})`
   );
   console.log(
-    `[neon-live-avatar] Gemini 4 Live model: ${server.config.geminiLiveModel} | thinkingLevel=${server.config.thinkingLevel} | keyConfigured=${Boolean(server.config.geminiApiKey)}`
+    `[neon-live-avatar] Gemini 4 Live model: ${server.config.geminiLiveModel} | thinkingLevel=${server.config.thinkingLevel} | keyConfigured=${Boolean(server.config.geminiApiKey)} (source=${server.getApiKeySource()})`
   );
 
   const shutdown = async (signal: string): Promise<void> => {

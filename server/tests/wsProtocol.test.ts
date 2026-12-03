@@ -142,6 +142,7 @@ describe('WebSocket /ws/live protocol, Gemini 4 Live config, and barge-in handli
     const config = loadConfig({
       GEMINI_API_KEY: '',
       GOOGLE_API_KEY: '',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
       UPLOADS_DIR: makeTempDir(),
     });
     const server = createAvatarServer({ config });

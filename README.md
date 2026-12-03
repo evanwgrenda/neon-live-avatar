@@ -35,19 +35,23 @@ Node.js + Express + ws Backend (port 3001)                              ▼
 
 ## Quick Start
 
-### 1. Configure Environment
+### 1. Configure Environment (or Use GCP Secret Manager Automatically)
+
+The backend loads `GEMINI_API_KEY` in strict precedence order:
+1. `process.env.GEMINI_API_KEY` (or `GOOGLE_API_KEY`)
+2. Local gitignored `.env`
+3. **Automatic GCP Secret Manager fallback** (`GCP_PROJECT_ID=neon-christmas-2026`, `GEMINI_API_KEY_SECRET=GEMINI_API_KEY`, cached in memory — never logged or printed)
+
+To hydrate a local gitignored `.env` directly from GCP Secret Manager without echoing the secret to stdout:
 
 ```bash
 cp .env.example .env
+(umask 077 && printf 'GEMINI_API_KEY=%s\n' "$(gcloud secrets versions access latest --secret=GEMINI_API_KEY --project=neon-christmas-2026)" >> .env)
 ```
 
-Open `.env` and add your Gemini API key:
+Or copy `.env.example` to `.env` and set `GEMINI_API_KEY` manually.
 
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-```
-
-> Without `GEMINI_API_KEY`, the web UI, persona summary, and avatar image still load cleanly so you can inspect the interface and upload custom assets; starting a live voice session surfaces a clear `MISSING_API_KEY` setup prompt instead of mocking audio.
+> Without `GEMINI_API_KEY` (and without authenticated GCP Secret Manager access), the web UI, persona summary, and avatar image still load cleanly so you can inspect the interface and upload custom assets; starting a live voice session surfaces a clear `MISSING_API_KEY` setup prompt instead of mocking audio.
 
 ### 2. Install Dependencies
 
@@ -70,7 +74,10 @@ npm run dev
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GEMINI_API_KEY` | *(required for live voice)* | Google AI Studio / Gemini API key |
+| `GEMINI_API_KEY` | *(required for live voice)* | Google AI Studio / Gemini API key (or loaded automatically from GCP Secret Manager) |
+| `GCP_PROJECT_ID` | `neon-christmas-2026` | GCP project ID used for Secret Manager fallback when `GEMINI_API_KEY` is unset |
+| `GEMINI_API_KEY_SECRET` | `GEMINI_API_KEY` | Secret name in GCP Secret Manager containing the Gemini API key |
+| `GCP_SECRET_MANAGER_ENABLED` | `true` | Enable (`true`) or disable (`false`) automatic GCP Secret Manager fallback |
 | `GEMINI_LIVE_MODEL` | `gemini-4-live` | Gemini 4 Live API native audio model ID |
 | `GEMINI_API_VERSION` | `v1beta` | Gemini API version used by `@google/genai` |
 | `GEMINI_VOICE_ID` | `Charon` | Native Gemini Live preset voice (`Charon`, `Puck`, `Orus`, `Fenrir`, `Kore`, `Aoede`, `Zephyr`) |
