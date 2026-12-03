@@ -3,7 +3,8 @@ FROM node:22-slim AS builder
 
 WORKDIR /app
 
-# Install workspace package dependencies cleanly
+# Copy root package.json ("type": "module") so TypeScript NodeNext emits ESM for shared/protocol.ts
+COPY package.json ./
 COPY shared ./shared
 COPY server/package.json server/package-lock.json ./server/
 COPY client/package.json client/package-lock.json ./client/
@@ -28,6 +29,7 @@ ENV HOST=0.0.0.0
 ENV PORT=8080
 
 # Install production-only server dependencies
+COPY package.json ./
 COPY server/package.json server/package-lock.json ./server/
 RUN npm --prefix server ci --omit=dev --no-audit --no-fund && \
     mkdir -p /app/server/uploads
@@ -36,6 +38,9 @@ RUN npm --prefix server ci --omit=dev --no-audit --no-fund && \
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/client/dist ./client/dist
 COPY knowledge ./knowledge
+
+# Verify compiled ESM entrypoint & shared protocol exports before finishing build
+RUN node -e "import('./server/dist/shared/protocol.js').then((m) => { if (m.OUTPUT_SAMPLE_RATE !== 24000) process.exit(1); })"
 
 EXPOSE 8080
 
