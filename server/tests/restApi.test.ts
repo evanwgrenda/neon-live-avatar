@@ -62,6 +62,7 @@ async function startTestServer(envOverrides: Record<string, string> = {}) {
     ...process.env,
     GEMINI_API_KEY: '',
     GOOGLE_API_KEY: '',
+    GEMINI_REPLICATED_VOICE_ID: '',
     GCP_SECRET_MANAGER_ENABLED: 'false',
     UPLOADS_DIR: uploadsDir,
     ...envOverrides,

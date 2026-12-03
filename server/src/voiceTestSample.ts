@@ -7,6 +7,7 @@ import {
 import {
   createGeminiClonedTtsStream,
   stripWavHeaderAndAlignPcm,
+  type ClonedTtsStreamFactory,
   type PcmFramingState,
 } from './clonedTtsStream.js';
 import type { ServerConfig } from './config.js';
@@ -32,6 +33,7 @@ export interface RunVoiceTestSampleParams {
   useVoiceSample?: boolean;
   prompt?: string;
   timeoutMs?: number;
+  clonedTtsStreamFactory?: ClonedTtsStreamFactory;
 }
 
 export type RunVoiceTestSampleFn = (
@@ -83,7 +85,8 @@ export async function runLiveVoiceTestSample(
     const framing: PcmFramingState = { strippedHeader: false, oddByte: null };
 
     try {
-      const stream = createGeminiClonedTtsStream({
+      const streamFactory = params.clonedTtsStreamFactory ?? createGeminiClonedTtsStream;
+      const stream = streamFactory({
         apiKey,
         apiVersion: config.geminiApiVersion,
         model: ttsModel,

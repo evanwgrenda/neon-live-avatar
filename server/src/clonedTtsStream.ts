@@ -1,8 +1,8 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 
 export const DEFAULT_CLONED_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-const CLAUSE_SPLIT_MIN_BUFFER = 48;
-const CLAUSE_SPLIT_MIN_PREFIX = 28;
+const CLAUSE_SPLIT_MIN_BUFFER = 40;
+const CLAUSE_SPLIT_MIN_PREFIX = 22;
 
 export interface ClonedTtsStreamChunk {
   data: Buffer;
@@ -251,8 +251,17 @@ export class ClonedTtsTurnSynthesizer {
     return this.model;
   }
 
+  isActive(): boolean {
+    return (
+      this.processing ||
+      this.sentenceQueue.length > 0 ||
+      this.textBuffer.trim().length > 0
+    );
+  }
+
   pushTextDelta(delta: string): void {
     if (!delta) return;
+    this.liveTurnCompleted = false;
     this.textBuffer += delta;
     const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, false);
     this.textBuffer = remainder;
