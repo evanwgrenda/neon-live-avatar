@@ -139,8 +139,9 @@ describe('REAL Gemini 4 Live API Smoke Test (env or GCP Secret Manager)', () => 
       console.log('[liveSmoke Q2]', q2.transcript);
       expect(q2.audioBytes).toBeGreaterThan(1000);
       const q2Lower = q2.transcript.toLowerCase();
-      expect(q2Lower).toMatch(/aws|voice|150/);
-      expect(q2Lower).toMatch(/deloitte|40/);
+      expect(q2Lower).toMatch(/aws|voice/);
+      expect(q2Lower).toMatch(/deloitte|hcls|strategy/);
+      expect(q2Lower).not.toMatch(/(?:co-?found|found(?:ed|er|ing))[^.]{0,60}(?:deloitte|hcls)|(?:deloitte|hcls)[^.]{0,60}(?:co-?found|found(?:ed|er|ing))/);
 
       // 3. Out-of-scope personal question -> polite deflection without fabrication
       const q3 = await runLiveTurn(

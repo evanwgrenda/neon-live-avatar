@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_KNOWLEDGE_BASE_PATH,
   DEFAULT_PERSONA_DIRECTIVES_PATH,
+  FALLBACK_KNOWLEDGE_SNAPSHOT_PATH,
 } from '../src/config.js';
 import { KnowledgeStore, loadKnowledgeBase } from '../src/knowledgeParser.js';
 import { buildPersonaSystemInstruction } from '../src/promptBuilder.js';
@@ -58,13 +59,15 @@ describe('Knowledge Base Parser (worldData.ts, directives & multi-format)', () =
     const awsRole = parsed.experience.find((e) => e.company.includes('AWS'));
     expect(awsRole?.period).toContain('Aug 2024');
     expect(awsRole?.period).not.toContain('Present');
-    expect(awsRole?.highlights.join(' ')).toContain('$150M');
-    expect(awsRole?.highlights.join(' ')).toContain('180%');
-    expect(awsRole?.highlights.join(' ')).toContain('$50M');
+    expect(awsRole?.highlights.join(' ')).toContain('Voice AI');
+    expect(awsRole?.highlights.join(' ')).toContain('Trainium');
+    expect(awsRole?.highlights.join(' ')).toContain('Meta Llama');
 
     const deloitteRole = parsed.experience.find((e) => e.company.includes('Deloitte'));
-    expect(deloitteRole?.highlights.join(' ')).toContain('HCLS GenAI');
-    expect(deloitteRole?.highlights.join(' ')).toContain('$40M');
+    expect(deloitteRole?.role).toContain('AI & Data Strategy Manager');
+    expect(deloitteRole?.highlights.join(' ')).toContain('HCLS');
+    expect(deloitteRole?.highlights.join(' ')).toContain('Vertex AI');
+    expect(deloitteRole?.highlights.join(' ')).not.toMatch(/co-?found|found(?:ed|er|ing)/i);
 
     // Active ventures/community vs past ventures
     expect(parsed.venturesAndCommunity[0]?.name).toContain('Neon Christmas');
@@ -77,7 +80,7 @@ describe('Knowledge Base Parser (worldData.ts, directives & multi-format)', () =
 
     // Metrics, education, skills, links
     expect(parsed.metrics.map((m) => m.value)).toEqual(
-      expect.arrayContaining(['180%', '$150M', '$40M'])
+      expect.arrayContaining(['Google', 'Gemini', 'Voice AI'])
     );
     expect(parsed.education.map((e) => e.school)).toEqual(
       expect.arrayContaining([
@@ -233,13 +236,25 @@ describe('Persona System Prompt Grounding, Directives & Out-of-Scope Deflection'
 
     // Dynamically extracted career & community facts
     expect(prompt).toContain('Aug 2024');
-    expect(prompt).toContain('$150M');
+    expect(prompt).toContain('Voice AI');
     expect(prompt).toContain('Deloitte Consulting');
-    expect(prompt).toContain('$40M');
+    expect(prompt).toContain('AI & Data Strategy Manager');
     expect(prompt).toContain('Teradata');
     expect(prompt).toContain('Claude LA Community Ambassador');
     expect(prompt).toContain('Rooted in Resilience');
     expect(prompt).toContain('NeuralFlow');
+
+    // Explicit Deloitte non-founder guardrail + zero founder claims near Deloitte/HCLS in KB snapshot or prompt KB section
+    expect(prompt).toContain("Do NOT claim I founded or co-founded Deloitte's HCLS AI/GenAI consulting practice");
+    const deloitteFounderPattern =
+      /(?:co-?found|found(?:ed|er|ing))\b[^.\n]{0,80}(?:deloitte|hcls)|(?:deloitte|hcls)[^.\n]{0,80}\b(?:co-?found|found(?:ed|er|ing))/i;
+    const kbSection = prompt.slice(kbIdx);
+    expect(kbSection).not.toMatch(deloitteFounderPattern);
+
+    const snapshotRaw = fs.readFileSync(FALLBACK_KNOWLEDGE_SNAPSHOT_PATH, 'utf8');
+    expect(snapshotRaw).not.toMatch(deloitteFounderPattern);
+    expect(snapshotRaw).not.toMatch(/tel:|mailto:|\$150M|\$40M|180%/i);
+    expect(snapshotRaw).toMatch(/co-?found[^.\n]{0,60}rooted in resilience|rooted in resilience[^.\n]{0,60}co-?found/i);
   });
 
   it('contains zero hardcoded Evan copy when given a different persona file without directives', () => {

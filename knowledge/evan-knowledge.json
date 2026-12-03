@@ -1,13 +1,19 @@
 {
   "name": "Evan Grenda",
+  "brand": "Grenda.ai",
   "role": "AI GTM Lead — SoCal at Google",
   "location": "Marina del Rey, CA",
   "tagline": "AI GTM Lead — SoCal at Google",
-  "bioSummary": "As AI GTM Lead — SoCal at Google, I partner with 60+ enterprise accounts across Southern California to take frontier AI from lighthouse POCs into full production — spanning 100K+ Gemini App seats, custom foundation model training and fine-tuning on TPUs, and multi-agent orchestration.",
+  "website": "https://grenda.ai",
+  "bioSummary": "As AI GTM Lead — SoCal at Google, I partner with enterprise organizations across Southern California to take frontier AI from early prototypes into production — spanning Gemini App rollouts, custom foundation model training and fine-tuning on TPUs, and multi-agent orchestration.",
+  "aboutParagraphs": [
+    "As AI GTM Lead — SoCal at Google, I partner with enterprise organizations across Southern California to take frontier AI from early prototypes into production — spanning Gemini App rollouts, custom foundation model training and fine-tuning on TPUs, and multi-agent orchestration.",
+    "Before Google, I helped scale frontier model ecosystems and Voice AI GTM at AWS, led on-prem RAG and Bedrock healthcare GTM at Teradata, served as an AI & Data Strategy Manager in Deloitte Consulting’s Healthcare & Life Sciences (HCLS) GenAI practice, and built clinical predictive AI at Cigna. Off the clock in Marina del Rey, I run the Neon Christmas autonomous AI sprint, serve as a Claude LA Community Ambassador, and co-founded Rooted in Resilience."
+  ],
   "focusAreas": [
     {
       "title": "Enterprise AI GTM & Gemini at Scale",
-      "description": "Leading production AI deployments across 60+ SoCal enterprise accounts — 100K+ Gemini App seats, custom TPU model training/fine-tuning, and multi-agent orchestration ($140M+ pipeline).",
+      "description": "Leading production enterprise AI deployments across Southern California — spanning Gemini App rollouts, custom TPU model training and fine-tuning, and multi-agent orchestration.",
       "tags": [
         "Google",
         "Gemini App",
@@ -29,7 +35,7 @@
     },
     {
       "title": "Neon Christmas & LA Builder Community",
-      "description": "Shipping 25 days of autonomous AI builds at neon.grenda.ai, teaching Los Angeles builders with Claude Code as an Anthropic Ambassador, and advancing ACEs mental health through Rooted in Resilience.",
+      "description": "Shipping autonomous AI builds at neon.grenda.ai, teaching Los Angeles builders with Claude Code as an Anthropic Ambassador, and advancing ACEs mental health through Rooted in Resilience.",
       "tags": [
         "Neon Christmas",
         "Claude LA",
@@ -40,20 +46,20 @@
   ],
   "metrics": [
     {
-      "value": "60+",
-      "label": "Enterprise Accounts @ Google"
+      "value": "Google",
+      "label": "AI GTM Lead — SoCal"
     },
     {
-      "value": "180%",
-      "label": "AWS GPU Plan"
+      "value": "Gemini",
+      "label": "Enterprise AI & TPUs"
     },
     {
-      "value": "$150M",
-      "label": "Voice AI Pipeline"
+      "value": "Voice AI",
+      "label": "Realtime & Open Source"
     },
     {
-      "value": "$40M",
-      "label": "Deloitte GenAI Sales"
+      "value": "Builder",
+      "label": "Neon Christmas & Claude LA"
     }
   ],
   "experience": [
@@ -61,25 +67,23 @@
       "company": "Google",
       "role": "AI GTM Lead — SoCal",
       "period": "May 2026 – Present",
-      "location": "Los Angeles / Marina del Rey, CA",
       "highlights": [
-        "Lead production AI deployments across 60+ Southern California enterprise accounts spanning Gemini App rollouts (100K+ licensed seats), custom foundation model training/fine-tuning on TPUs, and custom multi-agent orchestration.",
-        "Built $140M+ qualified Gemini, Vertex AI, and compute pipeline tracking at 150% of H2 consumption targets.",
-        "Converted 30+ lighthouse customer POCs into full production deployments averaging $4M multi-year TCV."
+        "Lead production AI deployments for Southern California enterprise organizations across media, healthcare, financial services, and technology.",
+        "Drive enterprise Gemini App rollouts with workspace integration, enterprise search, and governance.",
+        "Guide custom foundation model training and fine-tuning on Google Cloud TPUs alongside multi-agent orchestration on Vertex AI.",
+        "Partner with executive engineering and product leaders to transition early lighthouse prototypes into full production workloads."
       ]
     },
     {
       "company": "Amazon Web Services (AWS)",
-      "role": "Senior GenAI Specialist (Technical Business Development)",
+      "role": "Senior GenAI Specialist (Tech. Business Development)",
       "period": "Aug 2024 – Apr 2026",
-      "location": "Marina del Rey, CA",
       "highlights": [
-        "Led 3P GenAI partner ecosystem (Anthropic, Meta, Qwen), achieving 180% of GPU revenue plan.",
-        "Scaled Meta on AWS 10x to >$50M ARR across 50+ POCs and 10+ models on EC2, SageMaker, Bedrock, and Trainium.",
-        "Drove C-suite GTM strategy and large-scale compute commitments for enterprise AI deployments.",
-        "Built AWS Voice AI GTM to a $150M pipeline and authored open-source Guidance for Voice Agents (github.com/aws-samples/sample-voice-agent).",
-        "Led cobuild + cosell motions with ElevenLabs, Deepgram, and Cartesia ($5M avg TCV), including Neuron SDK enablement on Trainium.",
-        "Published AWS technical blogs and delivered executive workshops and conference keynotes."
+        "Led technical business development across the 3P GenAI partner ecosystem (Anthropic, Meta, Qwen) on GPU and custom silicon workloads.",
+        "Expanded Meta Llama adoption on AWS across enterprise POCs and production deployments spanning EC2, SageMaker, Bedrock, and Trainium.",
+        "Architected and scaled AWS Voice AI GTM; authored open-source Guidance for Voice Agents (aws-samples/sample-voice-agent).",
+        "Led cobuild + cosell motions with ElevenLabs, Deepgram, and Cartesia, including Neuron SDK enablement on AWS Trainium.",
+        "Partnered with C-suite leaders on multi-year compute strategy; published AWS technical blogs and delivered executive workshops & conference keynotes."
       ]
     },
     {
@@ -87,10 +91,10 @@
       "role": "AI Product & Sales Lead",
       "period": "Jan 2024 – Jul 2024",
       "highlights": [
-        "Led on-prem vector RAG + CPU Small Language Models (SLMs) product and enterprise GTM.",
-        "Built and deployed a HuggingFace ONNX RAG solution across 9 enterprise customer POCs.",
-        "Designed and facilitated interactive ML workshops for enterprise technical teams.",
-        "Spearheaded a $50M+ AWS Bedrock GTM pipeline for a major healthcare payer."
+        "Owned product and enterprise GTM for on-prem vector RAG paired with CPU-optimized Small Language Models (SLMs) for regulated enterprises.",
+        "Built and deployed a HuggingFace ONNX RAG solution across enterprise customer POCs.",
+        "Designed and facilitated hands-on interactive ML workshops for enterprise engineering and data teams.",
+        "Spearheaded AWS Bedrock GTM initiatives for major healthcare payer organizations."
       ]
     },
     {
@@ -98,10 +102,10 @@
       "role": "AI & Data Strategy Manager",
       "period": "Nov 2021 – Jan 2024",
       "highlights": [
-        "Co-founded the HCLS GenAI practice from 0 to 10 FTEs, generating $40M in Year-1 sales.",
-        "Created a cross-cloud GenAI use-case repository spanning AWS, GCP, and NVIDIA.",
-        "Delivered strategic FAANG Cloud Service Provider (CSP) advisory.",
-        "Led Vertex AI fraud detection, medical vision AI safety, and Fortune 500 BigQuery, Airflow, and Databricks programs."
+        "Helped build Deloitte’s Healthcare & Life Sciences (HCLS) GenAI delivery playbooks and led enterprise client engagements.",
+        "Built a reusable cross-cloud GenAI use-case repository spanning AWS, GCP, and NVIDIA stacks.",
+        "Delivered strategic Cloud Service Provider (CSP) advisory for hyperscaler cloud initiatives.",
+        "Led production Vertex AI fraud detection, medical computer vision AI safety, and enterprise BigQuery, Airflow, and Databricks modernizations."
       ]
     },
     {
@@ -110,9 +114,9 @@
       "period": "Jun 2018 – Nov 2021",
       "highlights": [
         "Owned B2B underwriting and claims data science product roadmap.",
-        "Shipped predictive high-cost disease AI achieving 100% adoption and measurable MLR reduction.",
-        "Delivered NLP patient extraction pipelines improving satisfaction by +26% and reducing handling time by 14%.",
-        "Scaled the Analytics COE on PySpark, Databricks, Snowflake, and BigQuery, plus specialty Rx data GTM."
+        "Launched predictive high-cost disease AI supporting clinical operations and Medical Loss Ratio (MLR) optimization.",
+        "Deployed clinical NLP patient extraction pipelines to streamline care workflows and improve member satisfaction.",
+        "Scaled the Analytics COE across PySpark, Databricks, Snowflake, and BigQuery, plus specialty Rx data GTM."
       ]
     },
     {
@@ -120,8 +124,7 @@
       "role": "Senior Business Analyst",
       "period": "Early Career",
       "highlights": [
-        "Managed a $2.0B corporate credit and derivative portfolio.",
-        "Built SQL/Spark and Tableau analytics pipelines and launched an FX SaaS platform."
+        "Managed corporate credit and derivative risk analytics; built SQL/Spark & Tableau reporting pipelines and launched an FX SaaS platform."
       ]
     },
     {
@@ -129,44 +132,36 @@
       "role": "Business Analyst",
       "period": "Early Career",
       "highlights": [
-        "Delivered corporate finance and operational analytics across automotive business operations."
+        "Delivered financial and operational analytics across automotive business operations."
       ]
     }
   ],
   "venturesAndCommunity": [
     {
-      "name": "Neon Christmas & Live AI Builds",
-      "role": "Creator & Autonomous AI Builder",
-      "summary": "25-day autonomous AI factory (neon.grenda.ai), LA Rain 3D Flood Observatory (larain.grenda.ai), 3D Town /swarm Skill, and Hey You Labs (heyyoulabs.ai). Built on my own time; code and opinions are my own.",
+      "name": "Neon Christmas — 25-Day Autonomous AI Factory",
+      "role": "Creator & Autonomous AI Builder — Neon Christmas & Hey You Labs",
+      "summary": "Shipping 25 consecutive days of interactive AI applications, open-source agent skills, and creative web experiments in public. Includes live telemetry switchboard, real-time Gemini 4 Live talking-head avatar with WebGL lip-sync, and open-source Second Brain workflows.",
       "url": "https://neon.grenda.ai"
     },
     {
+      "name": "Rooted in Resilience & Big Brother Mentoring",
+      "role": "Co-Founder & Youth Mentor",
+      "summary": "Co-founded Rooted in Resilience, a nonprofit charity addressing the impact of Adverse Childhood Experiences (ACEs) on mental health. Dedicated Big Brother mentor supporting youth confidence, growth, and opportunity."
+    },
+    {
+      "name": "UCLA Pediatric AI Storybook Grant",
+      "role": "Vertex AI + Nano Banana",
+      "summary": "Built a generative storybook application powered by Vertex AI + Nano Banana creating personalized, comforting illustrated stories for pediatric hospital patients."
+    },
+    {
       "name": "Claude LA Community Ambassador (Anthropic)",
-      "role": "Active Community Ambassador",
-      "summary": "Sponsored by Anthropic to teach Los Angeles builders how to leverage Claude Code to build and automate practical projects; keynote speaker and hands-on workshop leader.",
-      "url": "https://medium.com/@evangrenda"
+      "role": "Los Angeles Workshops • Keynotes • AILA",
+      "summary": "Sponsored by Anthropic to teach Los Angeles builders how to leverage Claude Code to ship software and automate workflows. Hosts live demos, conference keynotes, and hands-on workshops translating frontier AI research into practical builder playbooks."
     },
     {
-      "name": "Rooted in Resilience",
-      "role": "Co-Founder & Big Brother Mentor",
-      "summary": "Co-founded a nonprofit charity addressing the impact of Adverse Childhood Experiences (ACEs) on mental health, alongside Big Brother youth mentorship."
-    },
-    {
-      "name": "NeuralFlow GenAI",
-      "role": "Founder & GenAI Advisor",
-      "summary": "Consulting studio helping Southern California businesses rationalize and deploy production GenAI capabilities.",
-      "url": "https://www.nueralflow.com/"
-    },
-    {
-      "name": "NxtMove Now",
-      "role": "Founder & Career Coach",
-      "summary": "Personalized career coaching service helping professionals navigate job searches, career transitions, and professional development through tailored guidance and mentorship.",
-      "url": "https://www.nxtmovenow.com/"
-    },
-    {
-      "name": "UCLA Pediatric Storybook Grant",
-      "role": "Builder",
-      "summary": "Generative storybook tool built on Vertex AI + Nano Banana to comfort and delight pediatric patients."
+      "name": "NeuralFlow GenAI & NxtMove Now",
+      "role": "Independent Ventures & Mentorship",
+      "summary": "NeuralFlow (nueralflow.com): Advises Southern California businesses on rationalizing and deploying high-ROI GenAI systems. NxtMove Now (nxtmovenow.com): Personalized career coaching guiding professionals through job searches, transitions, and growth."
     }
   ],
   "education": [
@@ -177,7 +172,7 @@
     },
     {
       "school": "Auburn University",
-      "degree": "Master of Business Administration (MBA)",
+      "degree": "Master of Business Administration",
       "period": "Aug 2015 – Dec 2017"
     },
     {
@@ -188,48 +183,40 @@
   ],
   "skills": [
     {
-      "category": "Coding & Data",
-      "skills": [
-        "Python",
-        "SQL",
-        "Apache Spark / PySpark",
-        "Next.js",
-        "Databricks",
-        "Snowflake",
-        "BigQuery",
-        "Airflow",
-        "Tableau"
-      ]
-    },
-    {
-      "category": "Inference & AI Platforms",
+      "category": "AI Platforms & Serving",
       "skills": [
         "Gemini",
         "Vertex AI",
-        "Google Cloud TPUs",
         "vLLM",
         "TensorRT",
         "SGLang",
         "Foundation Model APIs",
-        "AWS Bedrock",
-        "SageMaker",
-        "Trainium / Neuron SDK",
-        "HuggingFace ONNX",
-        "Claude Code"
+        "Trainium / Neuron SDK"
       ]
     },
     {
-      "category": "Strategic & GTM",
+      "category": "Engineering & Data",
       "skills": [
-        "Enterprise AI GTM",
+        "Python",
+        "Apache Spark / PySpark",
+        "SQL",
+        "Next.js / TypeScript"
+      ]
+    },
+    {
+      "category": "Strategic Leadership",
+      "skills": [
         "AI Infrastructure Pricing",
-        "Agentic Thought Leadership",
-        "Voice AI GTM",
         "Enterprise Compute Commitments",
-        "C-Suite Advisory",
-        "Partner Cobuild & Cosell"
+        "and Agentic Thought Leadership"
       ]
     }
+  ],
+  "interests": [
+    "Music & DJing — mixing electronic, house, and sunset coastal sets.",
+    "Boardsports & trails — Surfing Pacific swells, Snowboarding, and Mountain Biking (MTB).",
+    "Buffalo Bills superfan — proud 716 roots every football Sunday.",
+    "Health Tech enthusiast — exploring wearables, preventative health, and bio-data."
   ],
   "links": [
     {
@@ -246,11 +233,6 @@
       "label": "3D Town /swarm Skill",
       "url": "https://github.com/evanwgrenda/neon-3d-town-portfolio",
       "handle": "evanwgrenda/neon-3d-town-portfolio"
-    },
-    {
-      "label": "Email",
-      "url": "mailto:evangrenda@gmail.com",
-      "handle": "evangrenda@gmail.com"
     },
     {
       "label": "LinkedIn",
@@ -292,63 +274,54 @@
     }
   ],
   "extraFacts": [
-    "Marina del Rey Home — Grenda HQ: Welcome to Evan Grenda’s waterfront home base on Marquesas Way — tucked right along the Grand Canal and Marina del Rey harbor boats beside Mother’s Beach. From here, explore every chapter across Venice Beach and the Marina: Google Venice, AWS, Enterprise AI, Community, Neon Lab, and Pacific surf.",
-    "AI GTM Lead — SoCal at Google (May 2026 – Present), leading production AI deployments across 60+ enterprise accounts ($140M+ pipeline, 150% H2 consumption targets).",
-    "Former Senior GenAI Specialist at AWS (Aug 2024 – Apr 2026): 180% GPU revenue plan, Meta 10x to >$50M ARR, and $150M Voice AI pipeline.",
-    "Former AI Product & Sales Lead at Teradata ($50M+ Bedrock healthcare GTM) and Co-Founder of Deloitte Consulting’s HCLS GenAI practice ($40M Year-1 sales).",
+    "Marina del Rey Home — Grenda HQ: Welcome to Evan Grenda’s Marina del Rey waterfront home base — tucked right along the canal and harbor boats beside Mother’s Beach. From here, explore every chapter across Venice Beach and the Marina: Google Venice, AWS, Enterprise AI, Community, Neon Lab, and Pacific surf.",
+    "AI GTM Lead — SoCal at Google (May 2026 – Present), partnering with Southern California enterprises on Gemini App, Cloud TPUs, and custom multi-agent deployments.",
+    "Former Senior GenAI Specialist at AWS (Aug 2024 – Apr 2026), focusing on 3P frontier model ecosystems (Anthropic, Meta, Qwen), AI silicon, and real-time Voice AI GTM.",
+    "Former AI Product & Sales Lead at Teradata (on-prem RAG & Bedrock healthcare GTM) and AI & Data Strategy Manager in Deloitte Consulting’s HCLS GenAI practice.",
     "Creator of Neon Christmas (neon.grenda.ai), Claude LA Community Ambassador (Anthropic), and Co-Founder of Rooted in Resilience.",
-    "Core Focus Areas (Enterprise AI at Scale • Voice AI • LA Builder Community): Enterprise AI GTM at Google — 60+ SoCal enterprise accounts across Gemini App (100K+ seats), TPU model training/fine-tuning, and custom multi-agent orchestration.",
+    "Core Focus Areas (Enterprise AI at Scale • Voice AI • LA Builder Community): Enterprise AI GTM at Google — partnering across Southern California on Gemini App rollouts, TPU model training/fine-tuning, and custom multi-agent orchestration.",
     "Core Focus Areas (Enterprise AI at Scale • Voice AI • LA Builder Community): Frontier AI Systems — low-latency Voice AI, high-throughput inference serving, and AI infrastructure economics.",
-    "Core Focus Areas (Enterprise AI at Scale • Voice AI • LA Builder Community): Westside LA Community — Neon Christmas 25-day autonomous builds, Claude LA Ambassador workshops, and Rooted in Resilience.",
-    "Google Venice — Binoculars Hub: Anchored at Venice’s iconic Binoculars Building on Main St & Windward, leading Southern California’s Enterprise AI go-to-market across 60+ enterprise accounts — turning frontier Gemini, TPU, and multi-agent architectures into durable production deployments.",
-    "Lead production AI deployments across 60+ Southern California enterprise accounts spanning media, healthcare, financial services, and tech.",
-    "Scaled enterprise Gemini App rollouts exceeding 100K+ licensed seats with workflow integration and governance.",
-    "Guided custom foundation model training and fine-tuning on Google Cloud TPUs alongside custom multi-agent orchestration on Vertex AI.",
-    "Converted 30+ lighthouse customer POCs into full production deployments averaging $4M in multi-year TCV.",
-    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Partner directly with CIOs, CTOs, and AI platform leaders across 60+ enterprise accounts to ship production-grade AI systems.",
-    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Drive 100K+ licensed Gemini App rollouts paired with enterprise search, workspace automation, and custom domain agents.",
-    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Deliver 150% attainment against H2 consumption targets with a $140M+ qualified Gemini, Vertex AI, and compute pipeline.",
-    "Lighthouse POCs, TPUs & Custom Agents (30+ Production Conversions • $4M Avg Multi-Year TCV): Converted 30+ lighthouse POCs into full production workloads with $4M average multi-year TCV.",
-    "Lighthouse POCs, TPUs & Custom Agents (30+ Production Conversions • $4M Avg Multi-Year TCV): Architected custom foundation model training and post-training fine-tuning pipelines on Cloud TPUs.",
-    "Lighthouse POCs, TPUs & Custom Agents (30+ Production Conversions • $4M Avg Multi-Year TCV): Designed multi-agent orchestration patterns integrating enterprise data warehouses, APIs, and human-in-the-loop guardrails.",
-    "Fisherman's Village Lighthouse — AWS: Standing watch over Marina del Rey’s main channel, the red-and-white Lighthouse honors Evan’s chapter at Amazon Web Services — leading 3P frontier model partners (Anthropic, Meta, Qwen) and scaling a $150M real-time Voice AI GTM motion.",
-    "Drove 3P GenAI partner ecosystem (Anthropic, Meta, Qwen) to 180% of annual GPU revenue plan.",
-    "Scaled Meta on AWS 10x to >$50M ARR across 50+ customer POCs and 10+ models on EC2, SageMaker, Bedrock, and Trainium.",
-    "Architected and scaled AWS Voice AI GTM to a $150M pipeline; authored open-source Guidance for Voice Agents (aws-samples/sample-voice-agent).",
-    "Led cobuild + cosell motions with ElevenLabs, Deepgram, and Cartesia ($5M average TCV), including Neuron SDK enablement on AWS Trainium.",
-    "Partnered with C-suite leaders on multi-year compute commitments; published AWS technical blogs and delivered executive workshops & conference keynotes.",
-    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Achieved 180% of GPU revenue plan across frontier third-party foundation model workloads.",
-    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Expanded Meta on AWS 10x to >$50M ARR through 50+ enterprise POCs spanning 10+ model deployments on EC2, SageMaker, Bedrock, and Trainium.",
-    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Advised C-suite executives on AI infrastructure unit economics, capacity reservations, and multi-year compute commitments.",
-    "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Built a $150M Voice AI pipeline covering low-latency conversational agents, WebSocket streaming, and contact-center modernization.",
+    "Core Focus Areas (Enterprise AI at Scale • Voice AI • LA Builder Community): Westside LA Community — Neon Christmas autonomous builds, Claude LA Ambassador workshops, and Rooted in Resilience.",
+    "Google Venice — Binoculars Hub: Anchored at Venice’s iconic Binoculars Building on Main St & Windward, leading Southern California’s Enterprise AI go-to-market — turning frontier Gemini, TPU, and multi-agent architectures into durable production deployments.",
+    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Partner directly with CIOs, CTOs, and AI platform leaders across Southern California to ship production-grade AI systems.",
+    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Guide enterprise Gemini App rollouts paired with enterprise search, workspace automation, and custom domain agents.",
+    "SoCal Enterprise AI Scale (Google • Los Angeles / Marina del Rey, CA): Lead technical GTM alignment across Gemini, Vertex AI, and Google Cloud compute programs.",
+    "Lighthouse POCs, TPUs & Custom Agents (Production Architecture • Cloud TPUs • Multi-Agent Systems): Convert lighthouse customer prototypes into durable, governed enterprise production workloads.",
+    "Lighthouse POCs, TPUs & Custom Agents (Production Architecture • Cloud TPUs • Multi-Agent Systems): Architect custom foundation model training and post-training fine-tuning workflows on Cloud TPUs.",
+    "Lighthouse POCs, TPUs & Custom Agents (Production Architecture • Cloud TPUs • Multi-Agent Systems): Design multi-agent orchestration patterns integrating enterprise data platforms, APIs, and human-in-the-loop guardrails.",
+    "Fisherman's Village Lighthouse — AWS: Standing watch over Marina del Rey’s main channel, the red-and-white Lighthouse honors Evan’s chapter at Amazon Web Services — leading 3P frontier model partners (Anthropic, Meta, Qwen) and scaling real-time Voice AI GTM.",
+    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Drove technical GTM and partner co-selling across frontier third-party foundation model workloads.",
+    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Expanded Meta Llama adoption across enterprise POCs and model deployments on EC2, SageMaker, Bedrock, and Trainium.",
+    "3P Frontier Models & Silicon GTM (Anthropic • Meta • Qwen): Advised C-suite executives on AI infrastructure unit economics, capacity planning, and enterprise compute strategy.",
+    "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Built real-time Voice AI GTM covering low-latency conversational agents, WebSocket streaming, and contact-center modernization.",
     "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Authored the open-source Guidance for Voice Agents repository (aws-samples/sample-voice-agent).",
-    "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Executed cobuild + cosell motions averaging $5M TCV with ElevenLabs, Deepgram, and Cartesia, including Neuron SDK optimization on Trainium.",
+    "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Executed cobuild + cosell motions with ElevenLabs, Deepgram, and Cartesia, including Neuron SDK optimization on Trainium.",
     "Voice AI GTM & Open-Source Reference Architecture (ElevenLabs • Deepgram • Cartesia): Published AWS technical blogs and led executive workshops and conference keynotes.",
-    "Washington Blvd Plaza — Enterprise AI: Rising along the palm-lined Washington Blvd corridor, Enterprise AI Plaza captures two defining enterprise AI leadership chapters — shipping on-prem vector RAG and Bedrock healthcare GTM at Teradata after co-founding Deloitte Consulting’s HCLS GenAI practice.",
-    "Teradata: Led on-prem vector RAG + CPU Small Language Models (SLMs) product & GTM, deploying a HuggingFace ONNX RAG pipeline across 9 enterprise POCs.",
-    "Teradata: Designed interactive ML workshops and spearheaded a $50M+ AWS Bedrock healthcare payer GTM pipeline.",
-    "Deloitte: Co-founded the Healthcare & Life Sciences (HCLS) GenAI practice, scaling 0→10 FTEs and closing $40M in Year-1 sales.",
-    "Deloitte: Built an AWS/GCP/NVIDIA GenAI use-case repository, led FAANG CSP advisory, and delivered Vertex AI fraud detection, medical vision AI safety, and Fortune 500 BigQuery/Airflow/Databricks platforms.",
+    "Washington Blvd Plaza — Enterprise AI: Rising along the palm-lined Washington Blvd corridor, Enterprise AI Plaza captures two defining enterprise AI leadership chapters — shipping on-prem vector RAG and Bedrock healthcare GTM at Teradata after leading engagements as an AI & Data Strategy Manager in Deloitte Consulting’s HCLS GenAI practice.",
+    "Teradata: Led on-prem vector RAG + CPU Small Language Models (SLMs) product & GTM, deploying a HuggingFace ONNX RAG pipeline across enterprise customer POCs.",
+    "Teradata: Designed interactive ML workshops and spearheaded AWS Bedrock healthcare payer GTM initiatives.",
+    "Deloitte: Helped build Healthcare & Life Sciences (HCLS) GenAI delivery playbooks and led enterprise client engagements as an AI & Data Strategy Manager.",
+    "Deloitte: Built an AWS/GCP/NVIDIA GenAI use-case repository, led cloud provider advisory, and delivered Vertex AI fraud detection, medical vision AI safety, and large-scale BigQuery/Airflow/Databricks platforms.",
     "Teradata (AI Product & Sales Lead): Owned product and enterprise GTM for on-prem vector RAG paired with CPU-optimized Small Language Models (SLMs) for regulated enterprises.",
-    "Teradata (AI Product & Sales Lead): Built and deployed a HuggingFace ONNX RAG solution across 9 enterprise customer POCs.",
+    "Teradata (AI Product & Sales Lead): Built and deployed a HuggingFace ONNX RAG solution across enterprise customer POCs.",
     "Teradata (AI Product & Sales Lead): Designed and facilitated hands-on interactive ML workshops for enterprise engineering and data teams.",
-    "Teradata (AI Product & Sales Lead): Spearheaded a $50M+ AWS Bedrock GTM pipeline for a major healthcare payer.",
-    "Deloitte Consulting (AI & Data Strategy Manager): Co-founded Deloitte’s Healthcare & Life Sciences (HCLS) GenAI practice from 0 to 10 FTEs, driving $40M in Year-1 sales.",
+    "Teradata (AI Product & Sales Lead): Spearheaded AWS Bedrock GTM initiatives for major healthcare payer organizations.",
+    "Deloitte Consulting (AI & Data Strategy Manager): Helped build Deloitte’s Healthcare & Life Sciences (HCLS) GenAI delivery playbooks and led enterprise client engagements.",
     "Deloitte Consulting (AI & Data Strategy Manager): Built a reusable cross-cloud GenAI use-case repository spanning AWS, GCP, and NVIDIA stacks.",
-    "Deloitte Consulting (AI & Data Strategy Manager): Delivered strategic Cloud Service Provider (CSP) advisory for FAANG cloud initiatives.",
-    "Deloitte Consulting (AI & Data Strategy Manager): Led production Vertex AI fraud detection, medical computer vision AI safety, and Fortune 500 BigQuery, Airflow, and Databricks modernizations.",
+    "Deloitte Consulting (AI & Data Strategy Manager): Delivered strategic Cloud Service Provider (CSP) advisory for hyperscaler cloud initiatives.",
+    "Deloitte Consulting (AI & Data Strategy Manager): Led production Vertex AI fraud detection, medical computer vision AI safety, and enterprise BigQuery, Airflow, and Databricks modernizations.",
     "Venice Canals & Conservatory: Nestled amid the arched footbridges of the Venice Canals, this glasshouse sanctuary unites Evan’s human-centered missions: co-founding Rooted in Resilience for ACEs mental health, mentoring youth, building a UCLA pediatric storybook generator, and shipping clinical AI at Cigna / Express Scripts.",
     "Rooted in Resilience: Co-founded a nonprofit charity addressing the lasting mental health impact of Adverse Childhood Experiences (ACEs), alongside ongoing Big Brother youth mentoring.",
     "UCLA Pediatric AI Storybook Grant: Built a generative storybook tool on Vertex AI + Nano Banana to comfort and delight pediatric patients.",
     "Cigna / Express Scripts (Sr. Data Science PM, Jun 2018 – Nov 2021): Owned B2B underwriting and claims AI roadmap.",
-    "Shipped predictive high-cost disease AI achieving 100% adoption and measurable Medical Loss Ratio (MLR) reduction.",
-    "Delivered clinical NLP patient extraction pipelines lifting satisfaction by +26% and reducing handling time by 14%, while scaling the Analytics COE on PySpark, Databricks, Snowflake, and BigQuery.",
+    "Shipped predictive high-cost disease AI models supporting clinical workflows and Medical Loss Ratio (MLR) optimization.",
+    "Delivered clinical NLP patient extraction pipelines improving member experience and operational efficiency, while scaling the Analytics COE on PySpark, Databricks, Snowflake, and BigQuery.",
     "Rooted in Resilience & Big Brother Mentoring (Co-Founder & Youth Mentor): Co-founded Rooted in Resilience, a nonprofit charity addressing the impact of Adverse Childhood Experiences (ACEs) on mental health.",
     "Rooted in Resilience & Big Brother Mentoring (Co-Founder & Youth Mentor): Dedicated Big Brother mentor supporting youth confidence, growth, and opportunity.",
     "UCLA Pediatric AI Storybook Grant (Vertex AI + Nano Banana): Built a generative storybook application powered by Vertex AI + Nano Banana creating personalized, comforting illustrated stories for pediatric hospital patients.",
     "Cigna / Express Scripts (Senior Data Science Product Manager): Owned B2B underwriting and claims data science product roadmap.",
-    "Cigna / Express Scripts (Senior Data Science Product Manager): Launched predictive high-cost disease AI reaching 100% adoption and lowering Medical Loss Ratio (MLR).",
-    "Cigna / Express Scripts (Senior Data Science Product Manager): Deployed NLP patient extraction driving +26% customer satisfaction and -14% handling time.",
+    "Cigna / Express Scripts (Senior Data Science Product Manager): Launched predictive high-cost disease AI supporting clinical operations and Medical Loss Ratio (MLR) optimization.",
+    "Cigna / Express Scripts (Senior Data Science Product Manager): Deployed clinical NLP patient extraction pipelines to streamline care workflows and improve member satisfaction.",
     "Cigna / Express Scripts (Senior Data Science Product Manager): Scaled the Analytics COE across PySpark, Databricks, Snowflake, and BigQuery, plus specialty Rx data GTM.",
     "Windward & Abbot Kinney Hub: Steps from Abbot Kinney and the iconic VENICE sign, this sunlit creator studio houses Evan’s Los Angeles builder community, independent ventures, and complete hands-on AI engineering stack — from Gemini and Vertex AI to vLLM, TensorRT, SGLang, and Claude Code.",
     "Claude LA Community Ambassador (sponsored by Anthropic): Teaching Los Angeles developers, founders, and operators how to build and automate anything with Claude Code.",
@@ -366,7 +339,7 @@
     "Venice Fishing Pier & Beachfront: Extending straight out into the Pacific surf from the foot of Washington Blvd, the Venice Fishing Pier celebrates life off the clock — DJing, surfing, snowboarding, mountain biking, Buffalo Bills Sundays, and health tech — grounded in three degrees and early finance/analytics leadership at Jabil and Ford.",
     "Lifestyle & Passions: Music & DJing, Surfing, Snowboarding, Mountain Biking (MTB), die-hard Buffalo Bills fan (716!), and lifelong Health Tech nerd.",
     "Academic Foundation: M.S. Computer Science (Saint Joseph's University), MBA (Auburn University), B.A. Finance & Risk Management (University of South Carolina).",
-    "Jabil Circuit (Sr. Business Analyst): Managed a $2.0B credit & derivative portfolio, engineered SQL/Spark Tableau pipelines, and shipped an FX SaaS platform.",
+    "Jabil Circuit (Sr. Business Analyst): Managed corporate credit & derivative analytics portfolios, engineered SQL/Spark Tableau pipelines, and shipped an FX SaaS platform.",
     "Ford Motor Company (Business Analyst): Delivered corporate finance and operational analytics across automotive units.",
     "Westside LA Life & Passions (Off the Clock): Music & DJing — mixing electronic, house, and sunset coastal sets.",
     "Westside LA Life & Passions (Off the Clock): Boardsports & trails — Surfing Pacific swells, Snowboarding, and Mountain Biking (MTB).",
@@ -375,7 +348,7 @@
     "Academic Foundation (Computer Science • Business • Finance): Saint Joseph's University — M.S. in Computer Science (Sep 2018 – Mar 2021).",
     "Academic Foundation (Computer Science • Business • Finance): Auburn University — Master of Business Administration (Aug 2015 – Dec 2017).",
     "Academic Foundation (Computer Science • Business • Finance): University of South Carolina — B.A. in Finance & Risk Management (Aug 2010 – May 2014).",
-    "Early Finance & Analytics Career (Jabil Circuit & Ford Motor Company): Jabil Circuit — Senior Business Analyst: Managed $2.0B credit and derivative portfolio; built SQL/Spark & Tableau reporting pipelines and launched an FX SaaS platform.",
+    "Early Finance & Analytics Career (Jabil Circuit & Ford Motor Company): Jabil Circuit — Senior Business Analyst: Managed corporate credit and derivative risk analytics; built SQL/Spark & Tableau reporting pipelines and launched an FX SaaS platform.",
     "Early Finance & Analytics Career (Jabil Circuit & Ford Motor Company): Ford Motor Company — Business Analyst: Delivered financial and operational analytics across automotive business operations.",
     "Burton Chace Park — Neon Lab: Perched on the green peninsula of Burton Chace Park overlooking Marina del Rey’s harbor basins, Neon Lab showcases Evan’s public AI factory and creative builds — built on his own time with Gemini 4 Neon and Antigravity multi-agent swarms.",
     "Neon Christmas (neon.grenda.ai): A 25-day autonomous AI build factory shipping live interactive apps, plugins, and a real-time Gemini 4 Live talking-head avatar with WebGL lip-sync.",

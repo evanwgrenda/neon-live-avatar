@@ -628,6 +628,193 @@ function extractLandmarkExtraFacts(rawLandmarks: unknown): {
   return { extraFacts: dedupeStrings(extraFacts), extraLinks };
 }
 
+/**
+ * Extracts structured career, venture, education, skill, and interest entries directly from
+ * `LANDMARKS` when a portfolio data file omits a separate `RESUME_DATA` export (for example
+ * after privacy-scrubbing personal resume contact info). 100% data-driven — zero hardcoded copy.
+ */
+function extractStructuredFromLandmarks(rawLandmarks: unknown): {
+  experience: ExperienceItem[];
+  venturesAndCommunity: VentureItem[];
+  education: EducationItem[];
+  skills: SkillGroup[];
+  interests: string[];
+} {
+  const experience: ExperienceItem[] = [];
+  const primaryVentures: VentureItem[] = [];
+  const communityVentures: VentureItem[] = [];
+  const education: EducationItem[] = [];
+  const skills: SkillGroup[] = [];
+  const interests: string[] = [];
+
+  if (!Array.isArray(rawLandmarks)) {
+    return {
+      experience,
+      venturesAndCommunity: [],
+      education,
+      skills,
+      interests,
+    };
+  }
+
+  const deriveCompanyFromLandmark = (name: string, role: string, summary: string): {
+    company: string;
+    cleanRole: string;
+  } => {
+    const atMatch = role.match(/^(.+?)\s+at\s+(.+)$/i);
+    if (atMatch) {
+      return {
+        cleanRole: atMatch[1].trim(),
+        company: atMatch[2].trim(),
+      };
+    }
+    const dashParts = name.split(/\s+[—–-]\s+/);
+    const suffix = dashParts.length > 1 ? dashParts[dashParts.length - 1].trim() : name;
+    if (suffix === 'AWS' && /Amazon Web Services/i.test(summary)) {
+      return { cleanRole: role, company: 'Amazon Web Services (AWS)' };
+    }
+    return { cleanRole: role, company: suffix };
+  };
+
+  for (const item of rawLandmarks) {
+    if (!isRecord(item)) continue;
+    const category = asString(item.category).toLowerCase();
+    const name = asString(item.name);
+    const role = asString(item.role);
+    const period = asString(item.period);
+    const summary = asString(item.summary);
+    const highlights = asStringArray(item.highlights);
+    const sections = Array.isArray(item.sections) ? item.sections.filter(isRecord) : [];
+    const links = extractLinks(item.links);
+    const primaryUrl = links[0]?.url;
+
+    if (category === 'career') {
+      const datedSections = sections.filter(
+        (sec) => asString(sec.period) && asString(sec.title) && asString(sec.subtitle)
+      );
+      if (datedSections.length >= 2 && role.includes('•')) {
+        for (const sec of datedSections) {
+          experience.push({
+            company: asString(sec.title),
+            role: asString(sec.subtitle),
+            period: asString(sec.period),
+            highlights: asStringArray(sec.bullets),
+          });
+        }
+      } else {
+        const { company, cleanRole } = deriveCompanyFromLandmark(name, role, summary);
+        if (company || cleanRole) {
+          experience.push({
+            company,
+            role: cleanRole,
+            period,
+            highlights:
+              highlights.length > 0
+                ? highlights
+                : sections.flatMap((sec) => asStringArray(sec.bullets)),
+          });
+        }
+      }
+      continue;
+    }
+
+    if (category === 'venture') {
+      const leadSec = sections[0];
+      const leadTitle = leadSec ? asString(leadSec.title) : name;
+      const leadSummary = leadSec
+        ? asStringArray(leadSec.bullets).join(' ')
+        : summary || highlights.join(' ');
+      if (leadTitle) {
+        primaryVentures.push({
+          name: leadTitle,
+          role: role || (leadSec ? asString(leadSec.subtitle) : ''),
+          summary: leadSummary,
+          ...(primaryUrl ? { url: primaryUrl } : {}),
+        });
+      }
+      continue;
+    }
+
+    for (const sec of sections) {
+      const secTitle = asString(sec.title);
+      const secSub = asString(sec.subtitle);
+      const secPeriod = asString(sec.period);
+      const bullets = asStringArray(sec.bullets);
+      if (!secTitle) continue;
+
+      if (/academic|education/i.test(secTitle)) {
+        for (const bullet of bullets) {
+          const m = bullet.match(/^(.+?)\s+[—–-]\s+(.+?)(?:\s*\(([^)]+)\))?\.?$/);
+          if (m) {
+            education.push({
+              school: m[1].trim(),
+              degree: m[2].trim(),
+              period: (m[3] ?? '').trim(),
+            });
+          } else {
+            education.push({ school: bullet, degree: bullet, period: '' });
+          }
+        }
+      } else if (/tech(?:nical)?\s+stack|skills/i.test(secTitle)) {
+        for (const bullet of bullets) {
+          const colonIdx = bullet.indexOf(':');
+          if (colonIdx > 0) {
+            const cat = bullet.slice(0, colonIdx).trim();
+            const skillItems = bullet
+              .slice(colonIdx + 1)
+              .replace(/\.$/, '')
+              .split(/,\s*|\s+and\s+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (cat && skillItems.length > 0) {
+              skills.push({ category: cat, skills: skillItems });
+            }
+          }
+        }
+      } else if (/life|passion|interest|off the clock/i.test(secTitle)) {
+        interests.push(...bullets);
+      } else if (/early.*career/i.test(secTitle)) {
+        for (const bullet of bullets) {
+          const m = bullet.match(/^(.+?)\s+[—–-]\s+([^:]+):\s*(.+)$/);
+          if (m) {
+            experience.push({
+              company: m[1].trim(),
+              role: m[2].trim(),
+              period: 'Early Career',
+              highlights: [m[3].trim()],
+            });
+          }
+        }
+      } else if (
+        secPeriod &&
+        /\d{4}\s*[–-]\s*(?:[a-z]+\s+)?(\d{4}|present)/i.test(secPeriod) &&
+        !/active/i.test(secPeriod)
+      ) {
+        experience.push({
+          company: secTitle,
+          role: secSub,
+          period: secPeriod,
+          highlights: bullets,
+        });
+      } else if (category === 'community') {
+        communityVentures.push({
+          name: secTitle,
+          role: secSub,
+          summary: bullets.join(' '),
+        });
+      }
+    }
+  }
+
+  return {
+    experience,
+    venturesAndCommunity: [...primaryVentures, ...communityVentures],
+    education,
+    skills,
+    interests: dedupeStrings(interests),
+  };
+}
+
 function countFacts(persona: Omit<ParsedPersonaKnowledge, 'factCount' | 'parsedAt'>): number {
   let total = 0;
   total += persona.aboutParagraphs.length;
@@ -708,15 +895,31 @@ function buildFromStructuredObject(
 
   const focusAreas = extractFocusAreas(profileObj.focusAreas ?? data.focusAreas);
   const metrics = extractMetrics(profileObj.headlineMetrics ?? profileObj.metrics ?? data.metrics);
-  const experience = extractExperience(resumeObj.experience ?? data.experience);
-  const venturesAndCommunity = extractVentures(
+  const rawLandmarks = data.LANDMARKS ?? data.landmarks;
+  const landmarkStructured = extractStructuredFromLandmarks(rawLandmarks);
+
+  const explicitExperience = extractExperience(resumeObj.experience ?? data.experience);
+  const experience =
+    explicitExperience.length > 0 ? explicitExperience : landmarkStructured.experience;
+
+  const explicitVentures = extractVentures(
     resumeObj.venturesAndCommunity ?? data.venturesAndCommunity ?? data.projects
   );
-  const education = extractEducation(resumeObj.education ?? data.education);
-  const skills = extractSkills(resumeObj.skills ?? data.skills);
-  const interests = dedupeStrings(asStringArray(resumeObj.interests ?? data.interests));
+  const venturesAndCommunity =
+    explicitVentures.length > 0 ? explicitVentures : landmarkStructured.venturesAndCommunity;
 
-  const landmarkExtras = extractLandmarkExtraFacts(data.LANDMARKS ?? data.landmarks);
+  const explicitEducation = extractEducation(resumeObj.education ?? data.education);
+  const education =
+    explicitEducation.length > 0 ? explicitEducation : landmarkStructured.education;
+
+  const explicitSkills = extractSkills(resumeObj.skills ?? data.skills);
+  const skills = explicitSkills.length > 0 ? explicitSkills : landmarkStructured.skills;
+
+  const explicitInterests = dedupeStrings(asStringArray(resumeObj.interests ?? data.interests));
+  const interests =
+    explicitInterests.length > 0 ? explicitInterests : landmarkStructured.interests;
+
+  const landmarkExtras = extractLandmarkExtraFacts(rawLandmarks);
 
   const allLinks = [...extractLinks(profileObj.links ?? data.links), ...landmarkExtras.extraLinks];
   const linkSeen = new Set<string>();

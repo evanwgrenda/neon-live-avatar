@@ -222,7 +222,7 @@ describe('WebSocket /ws/live protocol, Gemini 4 Live config, and barge-in handli
     expect(req.config.realtimeInputConfig?.automaticActivityDetection?.disabled).toBe(false);
     expect(req.config.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName).toBe('Orus');
     expect(String(req.config.systemInstruction)).toContain('Evan Grenda');
-    expect(String(req.config.systemInstruction)).toContain('$150M');
+    expect(String(req.config.systemInstruction)).toContain('Voice AI');
 
     // Stream client 16kHz PCM audio binary frame -> forwarded to Gemini realtimeInput
     const micChunk = Buffer.from([0x10, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40, 0x00]);
