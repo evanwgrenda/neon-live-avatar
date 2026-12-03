@@ -1,0 +1,163 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import {
+  AVAILABLE_THINKING_LEVELS,
+  DEFAULT_SERVER_PORT,
+  type ThinkingLevel,
+  type VoiceOption,
+} from '../../shared/protocol.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+// Works cleanly both under tsx (server/src) and compiled tsc (server/dist/server/src).
+const SERVER_DIR = __dirname.includes(`${path.sep}dist${path.sep}`)
+  ? path.resolve(__dirname, '..', '..', '..')
+  : path.resolve(__dirname, '..');
+export const REPO_ROOT = path.resolve(SERVER_DIR, '..');
+export const UPLOADS_DIR = path.join(SERVER_DIR, 'uploads');
+
+// Load .env from repo root first, then server/.env as fallback (never overriding real process env).
+dotenv.config({ path: path.join(REPO_ROOT, '.env'), quiet: true });
+dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
+
+export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
+export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
+export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
+
+export const DEFAULT_KNOWLEDGE_BASE_PATH =
+  '/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts';
+export const DEFAULT_HEADSHOT_PATH =
+  '/Users/volpicel/AGY/drops/personal-website/public/evan.jpg';
+
+/**
+ * Curated set of expressive native Gemini Live voices.
+ * Users can also pass any valid Gemini 4 Live preset voice or Tier-3 replicated voice ID (`voice_...` / `voicekey_...`).
+ */
+export const AVAILABLE_VOICES: VoiceOption[] = [
+  {
+    id: 'Charon',
+    label: 'Charon',
+    description: 'Warm, grounded baritone — great fit for executive tech & builder briefings',
+  },
+  {
+    id: 'Puck',
+    label: 'Puck',
+    description: 'Upbeat, conversational, high-energy delivery',
+  },
+  {
+    id: 'Orus',
+    label: 'Orus',
+    description: 'Firm, articulate, measured presentation voice',
+  },
+  {
+    id: 'Fenrir',
+    label: 'Fenrir',
+    description: 'Excitable, dynamic, expressive cadence',
+  },
+  {
+    id: 'Kore',
+    label: 'Kore',
+    description: 'Clear, poised, warm mid-register voice',
+  },
+  {
+    id: 'Aoede',
+    label: 'Aoede',
+    description: 'Breezy, natural, conversational tone',
+  },
+  {
+    id: 'Zephyr',
+    label: 'Zephyr',
+    description: 'Bright, crisp, fast-paced voice',
+  },
+];
+
+export interface ServerConfig {
+  port: number;
+  host: string;
+  geminiApiKey: string;
+  geminiLiveModel: string;
+  geminiApiVersion: string;
+  geminiVoiceId: string;
+  geminiReplicatedVoiceId: string;
+  thinkingLevel: ThinkingLevel;
+  knowledgeBasePath: string;
+  headshotPath: string;
+  voiceSamplePath: string;
+  voiceConsentPath: string;
+  uploadsDir: string;
+  corsOrigin: string;
+  vadSilenceDurationMs: number;
+  vadPrefixPaddingMs: number;
+  vadStartSensitivity: 'START_SENSITIVITY_LOW' | 'START_SENSITIVITY_HIGH';
+  vadEndSensitivity: 'END_SENSITIVITY_LOW' | 'END_SENSITIVITY_HIGH';
+}
+
+export function normalizeThinkingLevel(value: string | undefined): ThinkingLevel {
+  const normalized = (value ?? '').trim().toLowerCase();
+  if ((AVAILABLE_THINKING_LEVELS as readonly string[]).includes(normalized)) {
+    return normalized as ThinkingLevel;
+  }
+  return DEFAULT_THINKING_LEVEL;
+}
+
+export function isReplicatedVoiceIdentifier(voiceId: string): boolean {
+  const trimmed = voiceId.trim();
+  return trimmed.startsWith('voice_') || trimmed.startsWith('voicekey_');
+}
+
+function resolveOptionalPath(raw: string | undefined, fallback = ''): string {
+  const value = (raw ?? '').trim();
+  if (!value) return fallback;
+  return path.isAbsolute(value) ? value : path.resolve(REPO_ROOT, value);
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const parsedPort = Number.parseInt(env.PORT ?? '', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : DEFAULT_SERVER_PORT;
+
+  const parsedSilence = Number.parseInt(env.VAD_SILENCE_DURATION_MS ?? '', 10);
+  const vadSilenceDurationMs =
+    Number.isFinite(parsedSilence) && parsedSilence >= 100 ? parsedSilence : 500;
+
+  const parsedPrefix = Number.parseInt(env.VAD_PREFIX_PADDING_MS ?? '', 10);
+  const vadPrefixPaddingMs =
+    Number.isFinite(parsedPrefix) && parsedPrefix >= 0 ? parsedPrefix : 40;
+
+  const uploadsDir = resolveOptionalPath(env.UPLOADS_DIR, UPLOADS_DIR);
+  fs.mkdirSync(uploadsDir, { recursive: true });
+
+  const startSensitivity =
+    env.VAD_START_SENSITIVITY === 'START_SENSITIVITY_LOW'
+      ? 'START_SENSITIVITY_LOW'
+      : 'START_SENSITIVITY_HIGH';
+  const endSensitivity =
+    env.VAD_END_SENSITIVITY === 'END_SENSITIVITY_LOW'
+      ? 'END_SENSITIVITY_LOW'
+      : 'END_SENSITIVITY_HIGH';
+
+  return {
+    port,
+    host: env.HOST?.trim() || '127.0.0.1',
+    geminiApiKey: (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? '').trim(),
+    geminiLiveModel: env.GEMINI_LIVE_MODEL?.trim() || DEFAULT_GEMINI_LIVE_MODEL,
+    geminiApiVersion: env.GEMINI_API_VERSION?.trim() || 'v1beta',
+    geminiVoiceId: env.GEMINI_VOICE_ID?.trim() || DEFAULT_GEMINI_VOICE_ID,
+    geminiReplicatedVoiceId: env.GEMINI_REPLICATED_VOICE_ID?.trim() || '',
+    thinkingLevel: normalizeThinkingLevel(env.GEMINI_THINKING_LEVEL),
+    knowledgeBasePath: resolveOptionalPath(
+      env.KNOWLEDGE_BASE_PATH,
+      DEFAULT_KNOWLEDGE_BASE_PATH
+    ),
+    headshotPath: resolveOptionalPath(env.HEADSHOT_PATH, DEFAULT_HEADSHOT_PATH),
+    voiceSamplePath: resolveOptionalPath(env.VOICE_SAMPLE_PATH, ''),
+    voiceConsentPath: resolveOptionalPath(env.VOICE_CONSENT_PATH, ''),
+    uploadsDir,
+    corsOrigin: env.CORS_ORIGIN?.trim() || '*',
+    vadSilenceDurationMs,
+    vadPrefixPaddingMs,
+    vadStartSensitivity: startSensitivity,
+    vadEndSensitivity: endSensitivity,
+  };
+}

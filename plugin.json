@@ -1,0 +1,8 @@
+{
+  "name": "neon-live-avatar",
+  "displayName": "Neon Live Avatar",
+  "version": "1.0.0",
+  "description": "Real-time interactive talking-head avatar powered by the Gemini 4 Live API, native audio streaming, barge-in handling, and dynamic resume/bio persona grounding.",
+  "author": "Evan Grenda",
+  "repository": "https://github.com/evanwgrenda/neon-live-avatar"
+}

@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Build outputs
+dist/
+server/dist/
+client/dist/
+*.tsbuildinfo
+
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+server/.env
+client/.env
+
+# Runtime user uploads (headshots & voice samples)
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Logs & OS noise
+npm-debug.log*
+.DS_Store
+*.log
+coverage/

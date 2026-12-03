@@ -1,0 +1,275 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_VOICE_BYTES = 15 * 1024 * 1024; // 15 MB
+
+export type DetectedImageFormat = {
+  ext: 'jpg' | 'png' | 'webp';
+  mime: 'image/jpeg' | 'image/png' | 'image/webp';
+};
+
+export type DetectedAudioFormat = {
+  ext: 'wav' | 'mp3' | 'webm' | 'm4a';
+  mime: 'audio/wav' | 'audio/mpeg' | 'audio/webm' | 'audio/mp4';
+};
+
+export interface ActiveAvatarInfo {
+  filePath: string;
+  mime: string;
+  isCustom: boolean;
+}
+
+export interface ActiveVoiceSampleInfo {
+  filePath: string;
+  filename: string;
+  mime: string;
+  isUploaded: boolean;
+}
+
+/**
+ * Validates image format strictly using file header magic bytes.
+ */
+export function detectImageFormat(buffer: Buffer): DetectedImageFormat | null {
+  if (buffer.length < 12) return null;
+
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+
+  return null;
+}
+
+/**
+ * Validates audio format strictly using container magic bytes.
+ */
+export function detectAudioFormat(buffer: Buffer): DetectedAudioFormat | null {
+  if (buffer.length < 12) return null;
+
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return { ext: 'wav', mime: 'audio/wav' };
+  }
+
+  if (
+    buffer[0] === 0x1a &&
+    buffer[1] === 0x45 &&
+    buffer[2] === 0xdf &&
+    buffer[3] === 0xa3
+  ) {
+    return { ext: 'webm', mime: 'audio/webm' };
+  }
+
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return { ext: 'm4a', mime: 'audio/mp4' };
+  }
+
+  if (buffer.subarray(0, 3).toString('ascii') === 'ID3') {
+    return { ext: 'mp3', mime: 'audio/mpeg' };
+  }
+  if (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0 && (buffer[1] & 0x06) !== 0) {
+    return { ext: 'mp3', mime: 'audio/mpeg' };
+  }
+
+  return null;
+}
+
+function mimeFromImageExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function mimeFromAudioExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.webm') return 'audio/webm';
+  if (ext === '.m4a' || ext === '.mp4') return 'audio/mp4';
+  return 'audio/mpeg';
+}
+
+export class MediaValidationError extends Error {
+  readonly code: string;
+  readonly statusCode: number;
+
+  constructor(code: string, message: string, statusCode = 400) {
+    super(message);
+    this.name = 'MediaValidationError';
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+export class MediaStore {
+  private readonly uploadsDir: string;
+  private readonly defaultHeadshotPath: string;
+  private readonly defaultVoiceSamplePath: string;
+  private avatarVersion = Date.now();
+
+  constructor(options: {
+    uploadsDir: string;
+    defaultHeadshotPath: string;
+    defaultVoiceSamplePath?: string;
+  }) {
+    this.uploadsDir = path.resolve(options.uploadsDir);
+    this.defaultHeadshotPath = options.defaultHeadshotPath;
+    this.defaultVoiceSamplePath = options.defaultVoiceSamplePath ?? '';
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+  }
+
+  private findUploadedFile(prefix: 'avatar' | 'voice'): string | null {
+    if (!fs.existsSync(this.uploadsDir)) return null;
+    const entries = fs.readdirSync(this.uploadsDir);
+    const match = entries.find((name) => name.startsWith(`${prefix}.`));
+    return match ? path.join(this.uploadsDir, match) : null;
+  }
+
+  private removeUploadedFiles(prefix: 'avatar' | 'voice'): void {
+    if (!fs.existsSync(this.uploadsDir)) return;
+    for (const name of fs.readdirSync(this.uploadsDir)) {
+      if (name.startsWith(`${prefix}.`)) {
+        fs.unlinkSync(path.join(this.uploadsDir, name));
+      }
+    }
+  }
+
+  getAvatarUrl(): string {
+    return `/api/avatar-image?v=${this.avatarVersion}`;
+  }
+
+  getActiveAvatar(): ActiveAvatarInfo | null {
+    const uploaded = this.findUploadedFile('avatar');
+    if (uploaded && fs.existsSync(uploaded)) {
+      return {
+        filePath: uploaded,
+        mime: mimeFromImageExt(uploaded),
+        isCustom: true,
+      };
+    }
+
+    if (this.defaultHeadshotPath && fs.existsSync(this.defaultHeadshotPath)) {
+      return {
+        filePath: this.defaultHeadshotPath,
+        mime: mimeFromImageExt(this.defaultHeadshotPath),
+        isCustom: false,
+      };
+    }
+
+    return null;
+  }
+
+  saveAvatar(buffer: Buffer): { avatarUrl: string; format: DetectedImageFormat } {
+    if (buffer.length === 0) {
+      throw new MediaValidationError('EMPTY_FILE', 'Uploaded avatar image is empty.');
+    }
+    if (buffer.length > MAX_AVATAR_BYTES) {
+      throw new MediaValidationError(
+        'FILE_TOO_LARGE',
+        `Avatar image exceeds the maximum allowed size of ${MAX_AVATAR_BYTES / (1024 * 1024)}MB.`
+      );
+    }
+
+    const format = detectImageFormat(buffer);
+    if (!format) {
+      throw new MediaValidationError(
+        'UNSUPPORTED_IMAGE_FORMAT',
+        'Invalid image file. Only JPEG, PNG, and WebP images are accepted.'
+      );
+    }
+
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    this.removeUploadedFiles('avatar');
+    const targetPath = path.join(this.uploadsDir, `avatar.${format.ext}`);
+    fs.writeFileSync(targetPath, buffer);
+    this.avatarVersion = Date.now();
+
+    return {
+      avatarUrl: this.getAvatarUrl(),
+      format,
+    };
+  }
+
+  resetAvatar(): { avatarUrl: string } {
+    this.removeUploadedFiles('avatar');
+    this.avatarVersion = Date.now();
+    return { avatarUrl: this.getAvatarUrl() };
+  }
+
+  getActiveVoiceSample(): ActiveVoiceSampleInfo | null {
+    const uploaded = this.findUploadedFile('voice');
+    if (uploaded && fs.existsSync(uploaded)) {
+      return {
+        filePath: uploaded,
+        filename: path.basename(uploaded),
+        mime: mimeFromAudioExt(uploaded),
+        isUploaded: true,
+      };
+    }
+
+    if (this.defaultVoiceSamplePath && fs.existsSync(this.defaultVoiceSamplePath)) {
+      return {
+        filePath: this.defaultVoiceSamplePath,
+        filename: path.basename(this.defaultVoiceSamplePath),
+        mime: mimeFromAudioExt(this.defaultVoiceSamplePath),
+        isUploaded: false,
+      };
+    }
+
+    return null;
+  }
+
+  saveVoiceSample(buffer: Buffer): { filename: string; format: DetectedAudioFormat } {
+    if (buffer.length === 0) {
+      throw new MediaValidationError('EMPTY_FILE', 'Uploaded voice audio clip is empty.');
+    }
+    if (buffer.length > MAX_VOICE_BYTES) {
+      throw new MediaValidationError(
+        'FILE_TOO_LARGE',
+        `Voice audio clip exceeds the maximum allowed size of ${MAX_VOICE_BYTES / (1024 * 1024)}MB.`
+      );
+    }
+
+    const format = detectAudioFormat(buffer);
+    if (!format) {
+      throw new MediaValidationError(
+        'UNSUPPORTED_AUDIO_FORMAT',
+        'Invalid audio file. Only WAV, MP3, WebM, and M4A audio clips are accepted.'
+      );
+    }
+
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    this.removeUploadedFiles('voice');
+    const filename = `voice.${format.ext}`;
+    const targetPath = path.join(this.uploadsDir, filename);
+    fs.writeFileSync(targetPath, buffer);
+
+    return { filename, format };
+  }
+
+  resetVoiceSample(): void {
+    this.removeUploadedFiles('voice');
+  }
+}
