@@ -86,8 +86,9 @@ npm run dev
 | `GEMINI_THINKING_LEVEL` | `low` | Adjustable Gemini 4 Live thinking depth (`minimal`, `low`, `medium`, `high`) |
 | `AVATAR_ENGINE` | `local-webgl` | Default avatar renderer: `local-webgl`, `google-live-avatar`, or `anam` |
 | `GOOGLE_LIVE_AVATAR_USE_VERTEX` | `true` | Route `google-live-avatar` through Vertex AI ADC (`aiplatform.googleapis.com`) |
-| `GOOGLE_LIVE_AVATAR_MODEL` | `gemini-4-live` | Vertex AI Live Avatar model ID (`Modality.VIDEO` + `avatarConfig`) |
-| `GOOGLE_LIVE_AVATAR_MODE` | `custom-photo` | Google Live Avatar mode (`custom-photo` auto-fitted to 704×1280 9:16 JPEG, or `prebuilt`) |
+| `GOOGLE_LIVE_AVATAR_MODEL` | `gemini-4-live` | Primary Vertex AI Live Avatar model ID (`Modality.VIDEO` + `avatarConfig`) |
+| `GOOGLE_LIVE_AVATAR_FALLBACK_MODEL` | `gemini-3.8-live` | Transparent Vertex AI fallback model if Vertex hasn't published `GOOGLE_LIVE_AVATAR_MODEL` on your project yet (set `none` to disable) |
+| `GOOGLE_LIVE_AVATAR_MODE` | `prebuilt` | Google Live Avatar mode (`prebuilt` works live out of the box; `custom-photo` auto-fits to 704×1280 9:16 JPEG and requires enterprise allowlisting) |
 | `GOOGLE_LIVE_AVATAR_NAME` | `Ben` | Default prebuilt Google Live Avatar name when `prebuilt` mode is selected |
 | `ANAM_API_KEY` | *(empty)* | Anam.ai API key (env, `.env`, or GCP Secret Manager via `ANAM_API_KEY_SECRET`) |
 | `ANAM_API_KEY_SECRET` | `ANAM_API_KEY` | Optional GCP Secret Manager secret name for `ANAM_API_KEY` |

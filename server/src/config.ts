@@ -27,6 +27,7 @@ dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
 export const DEFAULT_GOOGLE_LIVE_AVATAR_MODEL = 'gemini-4-live';
+export const DEFAULT_GOOGLE_LIVE_AVATAR_FALLBACK_MODEL = 'gemini-3.8-live';
 export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
 export const DEFAULT_GCP_PROJECT_ID = 'neon-christmas-2026';
@@ -36,7 +37,7 @@ export const DEFAULT_ANAM_API_KEY_SECRET = 'ANAM_API_KEY';
 export const DEFAULT_ANAM_AVATAR_MODEL = 'cara-4';
 export const DEFAULT_ANAM_API_BASE_URL = 'https://api.anam.ai';
 export const DEFAULT_AVATAR_ENGINE: AvatarEngine = 'local-webgl';
-export const DEFAULT_GOOGLE_AVATAR_MODE: GoogleAvatarMode = 'custom-photo';
+export const DEFAULT_GOOGLE_AVATAR_MODE: GoogleAvatarMode = 'prebuilt';
 export const DEFAULT_GOOGLE_AVATAR_NAME = 'Ben';
 
 export const GOOGLE_PREBUILT_AVATARS = ['Ben', 'Clara', 'Marcus', 'Sofia'];
@@ -109,6 +110,7 @@ export interface ServerConfig {
   defaultAvatarEngine: AvatarEngine;
   googleLiveAvatarUseVertex: boolean;
   googleLiveAvatarModel: string;
+  googleLiveAvatarFallbackModel: string;
   googleLiveAvatarMode: GoogleAvatarMode;
   googleLiveAvatarName: string;
   anamApiKey: string;
@@ -147,7 +149,9 @@ export function normalizeAvatarEngine(value: string | undefined): AvatarEngine {
 
 export function normalizeGoogleAvatarMode(value: string | undefined): GoogleAvatarMode {
   const normalized = (value ?? '').trim().toLowerCase();
-  return normalized === 'prebuilt' ? 'prebuilt' : 'custom-photo';
+  if (normalized === 'custom-photo') return 'custom-photo';
+  if (normalized === 'prebuilt') return 'prebuilt';
+  return DEFAULT_GOOGLE_AVATAR_MODE;
 }
 
 export function isReplicatedVoiceIdentifier(voiceId: string): boolean {
@@ -206,6 +210,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ? ''
       : resolveOptionalPath(rawDirectives, DEFAULT_PERSONA_DIRECTIVES_PATH);
 
+  const rawFallbackModel = env.GOOGLE_LIVE_AVATAR_FALLBACK_MODEL?.trim();
+  const googleLiveAvatarFallbackModel =
+    rawFallbackModel && ['none', 'off', 'false'].includes(rawFallbackModel.toLowerCase())
+      ? ''
+      : rawFallbackModel || DEFAULT_GOOGLE_LIVE_AVATAR_FALLBACK_MODEL;
+
   return {
     port,
     host: env.HOST?.trim() || '127.0.0.1',
@@ -223,6 +233,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     googleLiveAvatarUseVertex,
     googleLiveAvatarModel:
       env.GOOGLE_LIVE_AVATAR_MODEL?.trim() || DEFAULT_GOOGLE_LIVE_AVATAR_MODEL,
+    googleLiveAvatarFallbackModel,
     googleLiveAvatarMode: normalizeGoogleAvatarMode(env.GOOGLE_LIVE_AVATAR_MODE),
     googleLiveAvatarName: env.GOOGLE_LIVE_AVATAR_NAME?.trim() || DEFAULT_GOOGLE_AVATAR_NAME,
     anamApiKey: env.ANAM_API_KEY?.trim() || '',

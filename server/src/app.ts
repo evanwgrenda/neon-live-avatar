@@ -168,8 +168,8 @@ function buildEngineCapabilities(config: ServerConfig): EngineCapabilitiesMap {
     : Boolean(config.geminiApiKey.trim());
 
   const googleNote = config.googleLiveAvatarUseVertex
-    ? `Vertex AI (${config.gcpProjectId}/${config.gcpLocation}) using ${config.googleLiveAvatarModel}. Requires aiplatform.googleapis.com enabled (and enterprise allowlisting for custom-photo mode).`
-    : `Gemini Developer API mode using ${config.googleLiveAvatarModel}. Note: Google Live Avatar avatarConfig generally requires Vertex AI ADC.`;
+    ? `Vertex AI (${config.gcpProjectId}/${config.gcpLocation}) ready for Prebuilt avatars (e.g. ${config.googleLiveAvatarName}) streaming live 704×1280 H.264+AAC fMP4 (prefers ${config.googleLiveAvatarModel}${config.googleLiveAvatarFallbackModel ? `, auto-falls back to ${config.googleLiveAvatarFallbackModel} if Vertex hasn't published ${config.googleLiveAvatarModel}` : ''}). Custom Photo mode requires enterprise project allowlisting.`
+    : `Gemini Developer API mode using ${config.googleLiveAvatarModel}. Note: Google Live Avatar avatarConfig requires Vertex AI ADC.`;
 
   return {
     'local-webgl': {

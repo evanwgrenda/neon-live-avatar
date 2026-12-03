@@ -24,6 +24,7 @@ import type {
   LiveSessionFactory,
 } from '../src/geminiLiveBridge.js';
 import { MediaStore } from '../src/mediaStore.js';
+import { detectMp4MimeWithCodecs } from '../src/mp4CodecInspector.js';
 import { resolveVoiceConfig } from '../src/voiceResolver.js';
 import { describeWavMismatch, parseWavHeader } from '../src/wavUtils.js';
 
@@ -380,6 +381,145 @@ describe('Google Cloud Native Live Avatar Engine & Photo Prep', () => {
     } as CloseEvent);
     const errMsg = await waitFor((m) => m.type === 'error');
     expect(errMsg.type === 'error' && errMsg.code).toBe('VERTEX_API_DISABLED');
+  });
+
+  it('extracts exact fMP4 codecs (avc1.42C01F, mp4a.40.2), auto-falls back on Vertex 1008 model-not-found, and preserves continuous fMP4 across interrupts', async () => {
+    // Build a synthetic minimal fMP4 init segment matching Vertex AI's exact avcC + esds payloads
+    const box = (type: string, payload: Buffer): Buffer => {
+      const header = Buffer.alloc(8);
+      header.writeUInt32BE(8 + payload.length, 0);
+      header.write(type, 4, 'ascii');
+      return Buffer.concat([header, payload]);
+    };
+    const avcC = box('avcC', Buffer.from('0142c01fffe100046742c01f01000268ce', 'hex'));
+    const avc1 = box('avc1', Buffer.concat([Buffer.alloc(78), avcC]));
+    const videoStsd = box('stsd', Buffer.concat([Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), avc1]));
+    const videoTrak = box('trak', box('mdia', box('minf', box('stbl', videoStsd))));
+
+    const esds = box(
+      'esds',
+      Buffer.from('00000000031900020004114015000000000000000000000005021308060102', 'hex')
+    );
+    const mp4a = box('mp4a', Buffer.concat([Buffer.alloc(28), esds]));
+    const audioStsd = box('stsd', Buffer.concat([Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), mp4a]));
+    const audioTrak = box('trak', box('mdia', box('minf', box('stbl', audioStsd))));
+    const initSegment = box('moov', Buffer.concat([videoTrak, audioTrak]));
+    const mediaFragment = box('moof', Buffer.alloc(16));
+
+    expect(detectMp4MimeWithCodecs(initSegment)).toBe(
+      'video/mp4; codecs="avc1.42C01F, mp4a.40.2"'
+    );
+    expect(detectMp4MimeWithCodecs(mediaFragment)).toBeNull();
+
+    const triedModels: string[] = [];
+    let activeCallbacks: LiveCallbacks | null = null;
+    const fallbackFactory: LiveSessionFactory = async (req) => {
+      triedModels.push(req.model);
+      activeCallbacks = req.callbacks;
+      if (req.model === 'gemini-4-live') {
+        queueMicrotask(() => {
+          req.callbacks.onclose?.({
+            code: 1008,
+            reason:
+              'Publisher model `projects/neon-christmas-2026/locations/us-central1/publishers/google/models/gemini-4-live` was not found',
+          } as CloseEvent);
+        });
+      } else {
+        queueMicrotask(() => {
+          req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage);
+        });
+      }
+      return {
+        sendRealtimeInput: () => {},
+        sendClientContent: () => {},
+        close: () => {},
+      };
+    };
+
+    const config = loadConfig({
+      GEMINI_API_KEY: '',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      GOOGLE_LIVE_AVATAR_MODEL: 'gemini-4-live',
+      GOOGLE_LIVE_AVATAR_FALLBACK_MODEL: 'gemini-3.8-live',
+      UPLOADS_DIR: makeTempDir(),
+    });
+    const server = createAvatarServer({ config, sessionFactory: fallbackFactory });
+    servers.push(server);
+    const { port } = await server.start(0, '127.0.0.1');
+
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);
+    sockets.push(ws);
+    await new Promise<void>((resolve) => ws.once('open', () => resolve()));
+
+    const msgs: ServerMessage[] = [];
+    ws.on('message', (d, isBin) => {
+      if (!isBin) msgs.push(JSON.parse(d.toString()) as ServerMessage);
+    });
+    const waitFor = (pred: (m: ServerMessage) => boolean) =>
+      new Promise<ServerMessage>((resolve, reject) => {
+        const hit = msgs.find(pred);
+        if (hit) return resolve(hit);
+        const timer = setTimeout(() => reject(new Error('timeout')), 3000);
+        const onMsg = () => {
+          const found = msgs.find(pred);
+          if (found) {
+            clearTimeout(timer);
+            ws.off('message', onMsg);
+            resolve(found);
+          }
+        };
+        ws.on('message', onMsg);
+      });
+
+    ws.send(
+      JSON.stringify({
+        type: 'session.start',
+        config: { avatarEngine: 'google-live-avatar', googleAvatarMode: 'prebuilt', googleAvatarName: 'Ben' },
+      })
+    );
+
+    const ready = await waitFor((m) => m.type === 'session.ready');
+    expect(triedModels).toEqual(['gemini-4-live', 'gemini-3.8-live']);
+    expect(ready).toMatchObject({
+      type: 'session.ready',
+      avatarEngine: 'google-live-avatar',
+      model: 'gemini-3.8-live',
+    });
+
+    // Stream init chunk + idle fragment: must stay `listening` (not `speaking`) and carry exact codecs
+    activeCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'video/mp4', data: initSegment.toString('base64') } }],
+        },
+      },
+    } as LiveServerMessage);
+    const v0 = await waitFor((m) => m.type === 'video.chunk');
+    expect(v0).toMatchObject({
+      type: 'video.chunk',
+      mimeType: 'video/mp4; codecs="avc1.42C01F, mp4a.40.2"',
+    });
+    expect(msgs.some((m) => m.type === 'state' && m.state === 'speaking')).toBe(false);
+
+    // Output transcription transitions to speaking; client.interrupt must NOT drop continuous fMP4 fragments
+    activeCallbacks!.onmessage({
+      serverContent: { outputTranscription: { text: 'Hello from Neon Christmas!' } },
+    } as LiveServerMessage);
+    await waitFor((m) => m.type === 'state' && m.state === 'speaking');
+
+    ws.send(JSON.stringify({ type: 'client.interrupt' }));
+    await waitFor((m) => m.type === 'interrupted' && m.reason === 'client');
+
+    activeCallbacks!.onmessage({
+      serverContent: {
+        modelTurn: {
+          parts: [{ inlineData: { mimeType: 'video/mp4', data: mediaFragment.toString('base64') } }],
+        },
+      },
+    } as LiveServerMessage);
+    await waitFor(
+      (m) => m.type === 'video.chunk' && m.data === mediaFragment.toString('base64')
+    );
   });
 });
 

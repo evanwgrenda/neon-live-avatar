@@ -30,6 +30,7 @@ import {
 } from './config.js';
 import type { KnowledgeStore } from './knowledgeParser.js';
 import type { MediaStore } from './mediaStore.js';
+import { detectMp4MimeWithCodecs } from './mp4CodecInspector.js';
 import { buildPersonaSystemInstruction } from './promptBuilder.js';
 import {
   hydrateGeminiApiKey,
@@ -196,6 +197,7 @@ export class GeminiLiveBridge {
   private turnFirstMediaSent = false;
   private lastUserActivityAt: number | null = null;
   private suppressGenerationAudio = false;
+  private detectedVideoMimeType: string | null = null;
 
   constructor(options: {
     config: ServerConfig;
@@ -255,6 +257,7 @@ export class GeminiLiveBridge {
     this.lastUserActivityAt = null;
     this.suppressGenerationAudio = false;
     this.voiceConsentVerified = false;
+    this.detectedVideoMimeType = null;
 
     const avatarEngine = startConfig?.avatarEngine
       ? normalizeAvatarEngine(startConfig.avatarEngine)
@@ -370,24 +373,71 @@ export class GeminiLiveBridge {
     this.activeThinkingLevel = thinkingLevel;
     this.voiceConsentVerified = voice.usedCachedConsentSignature;
 
-    const liveConfig = buildGeminiLiveConnectConfig({
-      serverConfig: this.config,
+    const fallbackModel =
+      isGoogleLiveAvatar &&
+      useVertexAi &&
+      this.config.googleLiveAvatarFallbackModel &&
+      this.config.googleLiveAvatarFallbackModel !== this.activeModel
+        ? this.config.googleLiveAvatarFallbackModel
+        : '';
+
+    await this.connectSession({
+      model: this.activeModel,
+      useVertexAi,
+      avatarEngine,
+      avatarConfig,
       systemInstruction,
       thinkingLevel,
       speechConfig: voice.speechConfig,
-      avatarEngine,
-      avatarConfig,
-      model: this.activeModel,
+      fallbackModel,
     });
+  }
+
+  private async connectSession(params: {
+    model: string;
+    useVertexAi: boolean;
+    avatarEngine: AvatarEngine;
+    avatarConfig?: AvatarConfig;
+    systemInstruction: string;
+    thinkingLevel: ThinkingLevel;
+    speechConfig: LiveConnectConfig['speechConfig'];
+    fallbackModel: string;
+  }): Promise<void> {
+    this.activeModel = params.model;
+    this.detectedVideoMimeType = null;
+
+    const liveConfig = buildGeminiLiveConnectConfig({
+      serverConfig: this.config,
+      systemInstruction: params.systemInstruction,
+      thinkingLevel: params.thinkingLevel,
+      speechConfig: params.speechConfig,
+      avatarEngine: params.avatarEngine,
+      avatarConfig: params.avatarConfig,
+      model: params.model,
+    });
+
+    let retriedWithFallback = false;
+
+    const triggerFallbackRetry = (): boolean => {
+      if (retriedWithFallback || this.readyEmitted || this.stopping) return false;
+      if (!params.useVertexAi || !params.fallbackModel) return false;
+      retriedWithFallback = true;
+      void this.connectSession({
+        ...params,
+        model: params.fallbackModel,
+        fallbackModel: '',
+      });
+      return true;
+    };
 
     try {
       const session = await this.sessionFactory({
-        useVertexAi,
+        useVertexAi: params.useVertexAi,
         gcpProjectId: this.config.gcpProjectId,
         gcpLocation: this.config.gcpLocation,
-        apiKey: useVertexAi ? undefined : this.config.geminiApiKey,
+        apiKey: params.useVertexAi ? undefined : this.config.geminiApiKey,
         apiVersion: this.config.geminiApiVersion,
-        model: this.activeModel,
+        model: params.model,
         config: liveConfig,
         callbacks: {
           onopen: () => {
@@ -397,7 +447,7 @@ export class GeminiLiveBridge {
             this.handleGeminiMessage(msg);
           },
           onerror: (errEvent) => {
-            if (this.stopping) return;
+            if (this.stopping || retriedWithFallback) return;
             const message =
               errEvent instanceof Error
                 ? errEvent.message
@@ -412,6 +462,7 @@ export class GeminiLiveBridge {
             });
           },
           onclose: (closeEvent) => {
+            if (retriedWithFallback) return;
             this.session = null;
             if (this.stopping) {
               this.setState('idle');
@@ -422,6 +473,17 @@ export class GeminiLiveBridge {
               typeof closeEvent?.reason === 'string' && closeEvent.reason.trim()
                 ? closeEvent.reason.trim()
                 : `Gemini Live connection closed (code ${code}).`;
+
+            // If Vertex AI reports the primary Live Avatar model (e.g. gemini-4-live) is not yet
+            // published on this project before setupComplete, transparently retry once with the
+            // configured fallback Live Avatar model (e.g. gemini-3.8-live).
+            if (
+              code === 1008 &&
+              /publisher model.*was not found/i.test(rawReason) &&
+              triggerFallbackRetry()
+            ) {
+              return;
+            }
 
             if (code !== 1000) {
               const classified = this.classifyCloseError(code, rawReason);
@@ -438,7 +500,7 @@ export class GeminiLiveBridge {
         },
       });
 
-      if (this.stopping) {
+      if (this.stopping || retriedWithFallback) {
         session.close();
         return;
       }
@@ -450,16 +512,41 @@ export class GeminiLiveBridge {
         this.emitReadyIfNeeded();
       }
     } catch (err) {
-      if (this.stopping) return;
+      if (this.stopping || retriedWithFallback) return;
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const code = /api[ _-]?key|unauthorized|401|403/i.test(rawMessage)
-        ? 'INVALID_API_KEY'
-        : 'GEMINI_CONNECT_FAILED';
+
+      if (
+        /publisher model.*was not found/i.test(rawMessage) &&
+        triggerFallbackRetry()
+      ) {
+        return;
+      }
+
+      if (/api[ _-]?key|unauthorized|401|403/i.test(rawMessage)) {
+        this.setState('error');
+        this.sink.sendJson({
+          type: 'error',
+          code: 'INVALID_API_KEY',
+          message: `Failed to connect to Gemini Live (${this.activeModel}): ${rawMessage}`,
+        });
+        return;
+      }
+
+      const codeMatch = rawMessage.match(/code\s+(\d{4})/i);
+      const wsCode = codeMatch ? Number.parseInt(codeMatch[1], 10) : 1006;
+      const classified = this.classifyCloseError(wsCode, rawMessage);
+      const finalCode =
+        classified.code === 'GEMINI_DISCONNECTED' ? 'GEMINI_CONNECT_FAILED' : classified.code;
+      const finalMessage =
+        classified.code === 'GEMINI_DISCONNECTED'
+          ? `Failed to connect to Gemini Live (${this.activeModel}): ${rawMessage}`
+          : classified.message;
+
       this.setState('error');
       this.sink.sendJson({
         type: 'error',
-        code,
-        message: `Failed to connect to Gemini Live (${this.activeModel}): ${rawMessage}`,
+        code: finalCode,
+        message: finalMessage,
       });
     }
   }
@@ -482,13 +569,20 @@ export class GeminiLiveBridge {
       };
     }
 
+    if (/publisher model.*was not found/i.test(rawReason)) {
+      return {
+        code: 'VERTEX_MODEL_UNAVAILABLE',
+        message: `Vertex AI model "${this.activeModel}" is not published or accessible on project "${this.config.gcpProjectId}" (${this.config.gcpLocation}). Configure GOOGLE_LIVE_AVATAR_FALLBACK_MODEL or switch to Local WebGL / Anam.ai. (${rawReason})`,
+      };
+    }
+
     if (
       this.activeEngine === 'google-live-avatar' &&
-      (wsCode === 1007 || /avatar_config|customizedAvatar|allowlist/i.test(rawReason))
+      (wsCode === 1007 || /avatar_config|customized avatar|customizedAvatar|allowlist/i.test(rawReason))
     ) {
       return {
         code: 'GOOGLE_AVATAR_NOT_ALLOWLISTED',
-        message: `Google Cloud Native Live Avatar rejected this configuration (code ${wsCode}): ${rawReason}. Custom photo avatars require enterprise Vertex AI allowlisting — try Prebuilt mode or switch to Anam.ai / Local WebGL.`,
+        message: `Google Cloud Native Live Avatar rejected this configuration (code ${wsCode}): ${rawReason}. Custom photo avatars require enterprise Vertex AI allowlisting — switch to Prebuilt mode (e.g. Ben) or Local WebGL / Anam.ai.`,
       };
     }
 
@@ -573,6 +667,9 @@ export class GeminiLiveBridge {
       const text = content.outputTranscription.text ?? '';
       const finished = Boolean(content.outputTranscription.finished);
       if (text.length > 0 || finished) {
+        if (this.activeEngine === 'google-live-avatar' && text.length > 0) {
+          this.emitFirstTurnMediaMetrics();
+        }
         this.sink.sendJson({
           type: 'transcript.output',
           text,
@@ -582,7 +679,7 @@ export class GeminiLiveBridge {
     }
 
     // 4. Native audio (24kHz PCM) & Google Live Avatar video stream chunks
-    if (content.modelTurn?.parts && !this.suppressGenerationAudio) {
+    if (content.modelTurn?.parts) {
       for (const part of content.modelTurn.parts) {
         if (part.thought) continue;
 
@@ -590,13 +687,28 @@ export class GeminiLiveBridge {
         if (!inline?.data) continue;
 
         const mime = (inline.mimeType ?? '').toLowerCase();
-        if (!mime || mime.startsWith('audio/')) {
-          const pcmBuffer = Buffer.from(inline.data, 'base64');
-          if (pcmBuffer.length > 0) {
-            this.emitFirstTurnMediaMetrics();
-            this.sink.sendAudioPcm(pcmBuffer);
+        if (mime.startsWith('video/')) {
+          // Continuous fMP4 DASH streams (704x1280 H.264 + muxed 24kHz AAC-LC) stream
+          // both idle and speaking frames continuously; never drop fragments on client.interrupt
+          // (dropping a moof/mdat corrupts MSE decoding) and don't flip to `speaking` while idle.
+          let outboundMime = inline.mimeType || mime;
+          if (mime === 'video/mp4') {
+            if (!this.detectedVideoMimeType) {
+              this.detectedVideoMimeType = detectMp4MimeWithCodecs(
+                Buffer.from(inline.data, 'base64')
+              );
+            }
+            if (this.detectedVideoMimeType) {
+              outboundMime = this.detectedVideoMimeType;
+            }
           }
-        } else if (mime.startsWith('video/') || mime.startsWith('image/')) {
+          this.sink.sendJson({
+            type: 'video.chunk',
+            mimeType: outboundMime,
+            data: inline.data,
+            timestampMs: Date.now(),
+          });
+        } else if (!this.suppressGenerationAudio && mime.startsWith('image/')) {
           this.emitFirstTurnMediaMetrics();
           this.sink.sendJson({
             type: 'video.chunk',
@@ -604,6 +716,12 @@ export class GeminiLiveBridge {
             data: inline.data,
             timestampMs: Date.now(),
           });
+        } else if (!this.suppressGenerationAudio && (!mime || mime.startsWith('audio/'))) {
+          const pcmBuffer = Buffer.from(inline.data, 'base64');
+          if (pcmBuffer.length > 0) {
+            this.emitFirstTurnMediaMetrics();
+            this.sink.sendAudioPcm(pcmBuffer);
+          }
         }
       }
     }
@@ -710,6 +828,7 @@ export class GeminiLiveBridge {
     this.lastUserActivityAt = null;
     this.suppressGenerationAudio = false;
     this.voiceConsentVerified = false;
+    this.detectedVideoMimeType = null;
     this.setState('idle');
   }
 }
