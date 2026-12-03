@@ -13,20 +13,39 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import type {
+  AvatarEngine,
+  GoogleAvatarMode,
   HealthResponse,
   PersonaResponse,
   ServerMessage,
   SessionState,
   ThinkingLevel,
+  VoiceMode,
 } from '../../shared/protocol';
-import { fetchHealth, fetchPersona } from './api/client';
+import { ApiRequestError, fetchHealth, fetchPersona } from './api/client';
 import { LiveSessionClient } from './api/liveSession';
 import { SILENT_LIP_SYNC, type AudioLipSyncMetrics } from './audio/formantAnalyzer';
 import { LiveAudioEngine, type MicTelemetry } from './audio/liveAudioEngine';
-import { AvatarStage, type AvatarRigTelemetry } from './components/AvatarStage';
+import { AnamAvatarEngine } from './avatar/engines/anamEngine';
+import {
+  formatAvatarEngineLabel,
+  formatAvatarEngineShortTag,
+  shouldMuteLocalSpeaker,
+} from './avatar/engines/engineState';
+import {
+  GoogleLiveVideoEngine,
+  type GoogleLiveVideoTelemetry,
+} from './avatar/engines/googleLiveVideoEngine';
+import type { AvatarEngineConnectionState } from './avatar/engines/types';
+import {
+  ANAM_VIDEO_ELEMENT_ID,
+  AvatarStage,
+  type AvatarRigTelemetry,
+} from './components/AvatarStage';
 import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { TranscriptDrawer, type TranscriptItem } from './components/TranscriptDrawer';
 import {
+  isFatalSessionErrorCode,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
@@ -46,12 +65,34 @@ function makeId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const INITIAL_GOOGLE_VIDEO_TELEMETRY: GoogleLiveVideoTelemetry = {
+  hasVideo: false,
+  mode: 'standby',
+  framesRendered: 0,
+  lastMimeType: null,
+  error: null,
+};
+
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [persona, setPersona] = useState<PersonaResponse | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string>('/api/avatar-image');
 
+  const [selectedAvatarEngine, setSelectedAvatarEngine] = useState<AvatarEngine>('local-webgl');
+  const [googleAvatarMode, setGoogleAvatarMode] = useState<GoogleAvatarMode>('custom-photo');
+  const [googleAvatarName, setGoogleAvatarName] = useState<string>('Ben');
+  const [anamAvatarIdOverride, setAnamAvatarIdOverride] = useState<string>('');
+
+  const [anamConnectionState, setAnamConnectionState] =
+    useState<AvatarEngineConnectionState>('idle');
+  const [anamStatusDetail, setAnamStatusDetail] = useState<string | null>(null);
+  const [googleVideoTelemetry, setGoogleVideoTelemetry] = useState<GoogleLiveVideoTelemetry>(
+    INITIAL_GOOGLE_VIDEO_TELEMETRY,
+  );
+  const [googleErrorMessage, setGoogleErrorMessage] = useState<string | null>(null);
+
   const [selectedVoiceId, setSelectedVoiceId] = useState<string>('Charon');
+  const [activeVoiceMode, setActiveVoiceMode] = useState<VoiceMode>('preset-voice');
   const [selectedThinkingLevel, setSelectedThinkingLevel] = useState<ThinkingLevel>('minimal');
   const [useVoiceSample, setUseVoiceSample] = useState<boolean>(false);
 
@@ -85,6 +126,7 @@ export function App() {
   const interruptTimerRef = useRef<number | null>(null);
   const wsRef = useRef<LiveSessionClient | null>(null);
   const initializedDefaultsRef = useRef<boolean>(false);
+  const activeSessionEngineRef = useRef<AvatarEngine>('local-webgl');
 
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   if (!audioEngineRef.current) {
@@ -101,18 +143,49 @@ export function App() {
     });
   }
 
+  const anamEngineRef = useRef<AnamAvatarEngine | null>(null);
+  if (!anamEngineRef.current) {
+    anamEngineRef.current = new AnamAvatarEngine({
+      onStateChange: (state, detail) => {
+        setAnamConnectionState(state);
+        setAnamStatusDetail(detail);
+        audioEngineRef.current?.setSpeakerMuted(
+          shouldMuteLocalSpeaker(activeSessionEngineRef.current, state === 'streaming'),
+        );
+      },
+      onClosed: () => {
+        audioEngineRef.current?.setSpeakerMuted(false);
+      },
+    });
+  }
+
+  const googleVideoEngineRef = useRef<GoogleLiveVideoEngine | null>(null);
+  if (!googleVideoEngineRef.current) {
+    googleVideoEngineRef.current = new GoogleLiveVideoEngine((telemetry) => {
+      setGoogleVideoTelemetry(telemetry);
+    });
+  }
+
   const refreshMetadata = useCallback(async () => {
     try {
       const [h, p] = await Promise.all([fetchHealth(), fetchPersona()]);
       setHealth(h);
       setPersona(p);
       setActiveModel(h.model);
+      setActiveVoiceMode(p.voiceMode);
       if (!initializedDefaultsRef.current) {
         initializedDefaultsRef.current = true;
         setAvatarUrl(p.avatarUrl);
+        if (p.avatarEngine) setSelectedAvatarEngine(p.avatarEngine);
+        if (p.engines?.['google-live-avatar']?.mode) {
+          setGoogleAvatarMode(p.engines['google-live-avatar'].mode);
+        }
+        if (p.engines?.['google-live-avatar']?.defaultAvatarName) {
+          setGoogleAvatarName(p.engines['google-live-avatar'].defaultAvatarName);
+        }
         if (p.voiceId) setSelectedVoiceId(p.voiceId);
         setSelectedThinkingLevel(p.thinkingLevel);
-        setUseVoiceSample(p.hasVoiceSample);
+        setUseVoiceSample(p.voiceReplicationReady);
       }
     } catch {
       setErrorBanner({
@@ -126,14 +199,25 @@ export function App() {
     void refreshMetadata();
   }, [refreshMetadata]);
 
-  // Cleanup audio & socket on unmount
+  // Keep local speaker muting strictly synchronized with Anam WebRTC streaming
+  useEffect(() => {
+    audioEngineRef.current?.setSpeakerMuted(
+      shouldMuteLocalSpeaker(selectedAvatarEngine, anamConnectionState === 'streaming'),
+    );
+  }, [selectedAvatarEngine, anamConnectionState]);
+
+  // Cleanup audio, Anam WebRTC, Google video, & socket on unmount
   useEffect(() => {
     const engine = audioEngineRef.current;
+    const anam = anamEngineRef.current;
+    const googleVideo = googleVideoEngineRef.current;
     return () => {
       if (interruptTimerRef.current !== null) {
         window.clearTimeout(interruptTimerRef.current);
       }
       wsRef.current?.disconnect(true);
+      void anam?.disconnect();
+      googleVideo?.dispose();
       void engine?.dispose();
     };
   }, []);
@@ -179,9 +263,11 @@ export function App() {
       switch (msg.type) {
         case 'session.ready':
           setActiveModel(msg.model);
+          setActiveVoiceMode(msg.voiceMode);
           engine?.setOutputSampleRate(msg.outputSampleRate);
           setSessionState('listening');
           setErrorBanner(null);
+          setGoogleErrorMessage(null);
           break;
 
         case 'state':
@@ -196,8 +282,13 @@ export function App() {
           appendOrUpdateTranscript('assistant', msg.text, msg.finished);
           break;
 
+        case 'video.chunk':
+          googleVideoEngineRef.current?.pushVideoChunk(msg.mimeType, msg.data);
+          break;
+
         case 'interrupted': {
           const flushMs = engine?.flushPlayback() ?? 0;
+          anamEngineRef.current?.interrupt();
           setLastFlushMs(flushMs);
           setSessionState('listening');
           triggerInterruptFlash();
@@ -213,6 +304,7 @@ export function App() {
         }
 
         case 'turn.complete':
+          anamEngineRef.current?.endAudioSequence();
           setTranscript((prev) =>
             prev.map((item, idx) =>
               idx === prev.length - 1 && !item.finished ? { ...item, finished: true } : item,
@@ -231,10 +323,17 @@ export function App() {
 
         case 'error':
           engine?.flushPlayback();
+          anamEngineRef.current?.interrupt();
           setErrorBanner({ code: msg.code, message: msg.message });
           setSessionState('error');
-          if (msg.code === 'MISSING_API_KEY') {
+          if (activeSessionEngineRef.current === 'google-live-avatar') {
+            setGoogleErrorMessage(msg.message);
+          }
+          if (isFatalSessionErrorCode(msg.code)) {
             setSessionActive(false);
+            void anamEngineRef.current?.disconnect();
+            setAnamConnectionState('idle');
+            engine?.setSpeakerMuted(false);
             engine?.stopMicrophone();
             wsRef.current?.disconnect(false);
           }
@@ -248,6 +347,11 @@ export function App() {
     trackNeonEvent('stop_conversation', activeModel ?? 'live');
     wsRef.current?.disconnect(true);
     wsRef.current = null;
+    void anamEngineRef.current?.disconnect();
+    setAnamConnectionState('idle');
+    setAnamStatusDetail(null);
+    googleVideoEngineRef.current?.reset();
+    audioEngineRef.current?.setSpeakerMuted(false);
     audioEngineRef.current?.stopMicrophone();
     audioEngineRef.current?.flushPlayback();
     setSessionActive(false);
@@ -256,12 +360,38 @@ export function App() {
     setMicMuted(false);
   }, [activeModel]);
 
+  const handleSelectAvatarEngine = useCallback(
+    (nextEngine: AvatarEngine) => {
+      if (nextEngine !== selectedAvatarEngine) {
+        void anamEngineRef.current?.disconnect();
+        setAnamConnectionState('idle');
+        setAnamStatusDetail(null);
+        googleVideoEngineRef.current?.reset();
+        setGoogleErrorMessage(null);
+        setErrorBanner(null);
+        audioEngineRef.current?.setSpeakerMuted(false);
+        setSelectedAvatarEngine(nextEngine);
+        if (nextEngine !== 'local-webgl') {
+          setShowDiagnostics(false);
+        }
+      }
+    },
+    [selectedAvatarEngine],
+  );
+
   const startConversation = useCallback(async () => {
     const engine = audioEngineRef.current;
     if (!engine) return;
 
-    trackNeonEvent('start_conversation', `${selectedVoiceId}:${selectedThinkingLevel}`);
+    const chosenEngine = selectedAvatarEngine;
+    activeSessionEngineRef.current = chosenEngine;
+
+    trackNeonEvent(
+      'start_conversation',
+      `${chosenEngine}:${selectedVoiceId}:${selectedThinkingLevel}`,
+    );
     setErrorBanner(null);
+    setGoogleErrorMessage(null);
     setSessionState('connecting');
     setSessionActive(true);
     setTtfbMs(null);
@@ -276,6 +406,28 @@ export function App() {
       setSessionActive(false);
       setSessionState('error');
       return;
+    }
+
+    // For Anam.ai engine, establish WebRTC video stream first so audio routes cleanly with zero double audio
+    if (chosenEngine === 'anam') {
+      try {
+        await anamEngineRef.current?.connect(ANAM_VIDEO_ELEMENT_ID, {
+          ...(anamAvatarIdOverride.trim() ? { avatarId: anamAvatarIdOverride.trim() } : {}),
+        });
+        engine.setSpeakerMuted(true);
+      } catch (err) {
+        engine.setSpeakerMuted(false);
+        const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
+        const message =
+          err instanceof Error ? err.message : 'Unable to connect Anam.ai WebRTC avatar.';
+        setErrorBanner({ code, message });
+        setSessionActive(false);
+        setSessionState('idle');
+        return;
+      }
+    } else {
+      engine.setSpeakerMuted(false);
+      googleVideoEngineRef.current?.reset();
     }
 
     // Attempt microphone capture with AEC/NS/AGC (still allow live text turns if mic permission is denied)
@@ -297,12 +449,22 @@ export function App() {
     const client = new LiveSessionClient({
       onServerMessage: handleServerMessage,
       onAudioChunk: (pcm24k, receivedAtMs) => {
-        engine.enqueuePcm24k(pcm24k, receivedAtMs);
+        if (
+          activeSessionEngineRef.current === 'anam' &&
+          anamEngineRef.current?.isStreaming()
+        ) {
+          anamEngineRef.current.pushAudioChunk(pcm24k);
+        }
+        // Always feed AnalyserNode (speaker muted automatically during Anam WebRTC) for halo & RMS
+        engine.enqueuePcm24k(pcm24k.slice(0), receivedAtMs);
       },
       onSocketError: (message) => {
         setErrorBanner({ code: 'WS_ERROR', message });
       },
       onClose: () => {
+        void anamEngineRef.current?.disconnect();
+        setAnamConnectionState('idle');
+        engine.setSpeakerMuted(false);
         engine.stopMicrophone();
         engine.flushPlayback();
         setSessionActive(false);
@@ -312,13 +474,24 @@ export function App() {
 
     wsRef.current = client;
     client.connect({
+      avatarEngine: chosenEngine,
+      ...(chosenEngine === 'google-live-avatar'
+        ? {
+            googleAvatarMode,
+            googleAvatarName,
+          }
+        : {}),
       voiceId: selectedVoiceId,
       thinkingLevel: selectedThinkingLevel,
       useVoiceSample,
     });
   }, [
+    anamAvatarIdOverride,
     echoGuard,
+    googleAvatarMode,
+    googleAvatarName,
     handleServerMessage,
+    selectedAvatarEngine,
     selectedThinkingLevel,
     selectedVoiceId,
     useVoiceSample,
@@ -327,6 +500,7 @@ export function App() {
   const handleManualInterrupt = useCallback(() => {
     if (!sessionActive) return;
     const flushMs = audioEngineRef.current?.flushPlayback() ?? 0;
+    anamEngineRef.current?.interrupt();
     setLastFlushMs(flushMs);
     wsRef.current?.sendInterrupt();
     setSessionState('listening');
@@ -389,6 +563,27 @@ export function App() {
     (sessionState === 'speaking' || sessionState === 'thinking' || lipSync.isAudioActive);
 
   const missingGeminiKey = health !== null && !health.geminiConfigured;
+  const activeEngines = persona?.engines ?? health?.engines ?? null;
+
+  const renderRigFooterValue = () => {
+    if (selectedAvatarEngine === 'anam') {
+      if (anamConnectionState === 'streaming') {
+        return `Anam WebRTC · ${activeEngines?.anam.avatarModel ?? 'cara-4'}`;
+      }
+      return anamConnectionState === 'connecting' ? 'Anam connecting…' : 'Anam standby';
+    }
+    if (selectedAvatarEngine === 'google-live-avatar') {
+      if (googleVideoTelemetry.hasVideo) {
+        return `Native Video · ${googleVideoTelemetry.framesRendered} frames`;
+      }
+      return googleAvatarMode === 'prebuilt'
+        ? `Vertex Prebuilt (${googleAvatarName})`
+        : 'Vertex 9:16 Custom Photo';
+    }
+    return rigTelemetry
+      ? `${rigTelemetry.source === 'mediapipe-478' ? 'MediaPipe 478' : 'Calibrated Rig'} · ${rigTelemetry.renderMode.toUpperCase()} (${rigTelemetry.triangleCount} tris)`
+      : 'initializing';
+  };
 
   return (
     <div className="app-shell">
@@ -400,7 +595,9 @@ export function App() {
           </span>
           <div>
             <h1 className="brand-title">{persona?.name ?? 'Evan Grenda'}</h1>
-            <p className="brand-subtitle">GEMINI 4 LIVE · TALKING-HEAD AVATAR</p>
+            <p className="brand-subtitle">
+              GEMINI 4 LIVE · {formatAvatarEngineShortTag(selectedAvatarEngine)}
+            </p>
           </div>
         </div>
 
@@ -409,7 +606,12 @@ export function App() {
             type="button"
             className={`wire-btn${showDiagnostics ? ' active' : ''}`}
             onClick={() => setShowDiagnostics((v) => !v)}
-            title="Toggle facial landmark mesh & lip-sync inspection overlay"
+            disabled={selectedAvatarEngine !== 'local-webgl'}
+            title={
+              selectedAvatarEngine === 'local-webgl'
+                ? 'Toggle facial landmark mesh & lip-sync inspection overlay'
+                : 'Facial landmark overlay applies to Local WebGL engine'
+            }
             data-testid="toggle-mesh-btn"
           >
             <Activity size={14} />
@@ -443,6 +645,14 @@ export function App() {
       <main className="stage-main">
         <AvatarStage
           avatarUrl={avatarUrl}
+          avatarEngine={selectedAvatarEngine}
+          engines={activeEngines}
+          anamAvatarIdOverride={anamAvatarIdOverride}
+          anamConnectionState={anamConnectionState}
+          anamStatusDetail={anamStatusDetail}
+          googleVideoEngine={googleVideoEngineRef.current}
+          googleVideoTelemetry={googleVideoTelemetry}
+          googleErrorMessage={googleErrorMessage}
           sessionState={sessionState}
           interruptedFlash={interruptedFlash}
           audioEngine={audioEngineRef.current}
@@ -450,6 +660,10 @@ export function App() {
           showDiagnostics={showDiagnostics}
           onLipSyncUpdate={setLipSync}
           onRigTelemetry={setRigTelemetry}
+          onSwitchEngine={(engine) => {
+            trackNeonEvent('switch_avatar_engine', engine);
+            handleSelectAvatarEngine(engine);
+          }}
         />
 
         <div className="persona-caption">
@@ -470,7 +684,7 @@ export function App() {
               Add <span className="notice-code">GEMINI_API_KEY=your_key</span> to{' '}
               <span className="notice-code">.env</span> and restart{' '}
               <span className="notice-code">npm run dev</span>. Portrait rendering, MediaPipe
-              landmark mapping, and avatar/voice uploads are active now.
+              landmark mapping, and avatar/voice studio are active now.
             </div>
           </div>
         )}
@@ -623,18 +837,31 @@ export function App() {
       {/* Quiet Monospace Telemetry Footer */}
       <footer className="telemetry-bar">
         <div className="telemetry-group">
-          <span className="telemetry-kv">
-            <span>RIG</span>
-            <span className="telemetry-val">
-              {rigTelemetry
-                ? `${rigTelemetry.source === 'mediapipe-478' ? 'MediaPipe 478' : 'Calibrated Rig'} · ${rigTelemetry.renderMode.toUpperCase()} (${rigTelemetry.triangleCount} tris)`
-                : 'initializing'}
+          <span className="telemetry-kv" data-testid="footer-engine-badge">
+            <span>ENGINE</span>
+            <span className="telemetry-val lit">
+              {formatAvatarEngineLabel(selectedAvatarEngine)}
             </span>
           </span>
 
           <span className="telemetry-kv">
+            <span>RIG</span>
+            <span className="telemetry-val">{renderRigFooterValue()}</span>
+          </span>
+
+          <span className="telemetry-kv">
             <span>VOICE</span>
-            <span className="telemetry-val">{selectedVoiceId}</span>
+            <span
+              className={`telemetry-val${
+                useVoiceSample && (persona?.voiceReplicationReady || activeVoiceMode === 'voice-sample')
+                  ? ' lit'
+                  : ''
+              }`}
+            >
+              {useVoiceSample && (persona?.voiceReplicationReady || activeVoiceMode === 'voice-sample')
+                ? '✦ Cloned Voice'
+                : selectedVoiceId}
+            </span>
           </span>
 
           <span className="telemetry-kv">
@@ -668,10 +895,19 @@ export function App() {
         open={customizeOpen}
         onClose={() => setCustomizeOpen(false)}
         persona={persona}
+        engines={activeEngines}
+        selectedAvatarEngine={selectedAvatarEngine}
+        googleAvatarMode={googleAvatarMode}
+        googleAvatarName={googleAvatarName}
+        anamAvatarIdOverride={anamAvatarIdOverride}
         selectedVoiceId={selectedVoiceId}
         selectedThinkingLevel={selectedThinkingLevel}
         useVoiceSample={useVoiceSample}
         sessionActive={sessionActive}
+        onAvatarEngineChange={handleSelectAvatarEngine}
+        onGoogleAvatarModeChange={setGoogleAvatarMode}
+        onGoogleAvatarNameChange={setGoogleAvatarName}
+        onAnamAvatarIdOverrideChange={setAnamAvatarIdOverride}
         onVoiceChange={setSelectedVoiceId}
         onThinkingLevelChange={setSelectedThinkingLevel}
         onUseVoiceSampleChange={setUseVoiceSample}

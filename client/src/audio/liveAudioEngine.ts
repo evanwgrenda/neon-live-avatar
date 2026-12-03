@@ -68,6 +68,7 @@ export class LiveAudioEngine {
   private engineMode: 'audio-worklet' | 'scheduled-buffer' = 'audio-worklet';
   private echoGuardEnabled = true;
   private micMuted = false;
+  private speakerMuted = false;
   private aecEnabled = false;
   private micActive = false;
 
@@ -133,7 +134,7 @@ export class LiveAudioEngine {
       this.analyser.maxDecibels = -10;
 
       this.masterGain = this.audioContext.createGain();
-      this.masterGain.gain.value = 1.0;
+      this.masterGain.gain.value = this.speakerMuted ? 0.0 : 1.0;
 
       this.analyser.connect(this.masterGain);
       this.masterGain.connect(this.audioContext.destination);
@@ -342,6 +343,22 @@ export class LiveAudioEngine {
       type: 'config',
       echoGuardEnabled: enabled,
     });
+  }
+
+  /**
+   * Mutes or unmutes local Web Audio speaker output without disconnecting the AnalyserNode.
+   * Used when an external WebRTC avatar engine (e.g. Anam.ai) renders speaker audio via `<video>`,
+   * preventing double audio while preserving real-time amber halo & RMS metering.
+   */
+  public setSpeakerMuted(muted: boolean): void {
+    this.speakerMuted = muted;
+    if (this.masterGain && this.audioContext) {
+      this.masterGain.gain.setValueAtTime(muted ? 0.0 : 1.0, this.audioContext.currentTime);
+    }
+  }
+
+  public isSpeakerMuted(): boolean {
+    return this.speakerMuted;
   }
 
   /**

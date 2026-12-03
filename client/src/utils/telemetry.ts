@@ -9,7 +9,10 @@ export type NeonTelemetryEvent =
   | 'stop_conversation'
   | 'upload_avatar'
   | 'upload_voice'
-  | 'interrupt';
+  | 'interrupt'
+  | 'switch_avatar_engine'
+  | 'record_voice_sample'
+  | 'record_consent_clip';
 
 export function trackNeonEvent(event: NeonTelemetryEvent, label?: string): void {
   try {

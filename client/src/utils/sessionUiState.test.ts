@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TranscriptItem } from '../components/TranscriptDrawer';
 import {
+  isFatalSessionErrorCode,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
@@ -76,5 +77,14 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner)
         true,
       ),
     ).toBe(true);
+  });
+
+  it('identifies fatal server session error codes that require clean teardown', () => {
+    expect(isFatalSessionErrorCode('MISSING_API_KEY')).toBe(true);
+    expect(isFatalSessionErrorCode('VERTEX_API_DISABLED')).toBe(true);
+    expect(isFatalSessionErrorCode('GOOGLE_AVATAR_NOT_ALLOWLISTED')).toBe(true);
+    expect(isFatalSessionErrorCode('VOICE_CONSENT_VERIFICATION_FAILED')).toBe(true);
+    expect(isFatalSessionErrorCode('GEMINI_DISCONNECTED')).toBe(true);
+    expect(isFatalSessionErrorCode('TEXT_SEND_FAILED')).toBe(false);
   });
 });

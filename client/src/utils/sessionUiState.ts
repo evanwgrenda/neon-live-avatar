@@ -79,3 +79,17 @@ export function shouldShowErrorBanner(
   if (!errorBanner) return false;
   return !(missingGeminiKey && errorBanner.code === 'MISSING_API_KEY');
 }
+
+const FATAL_SESSION_ERROR_CODES = new Set([
+  'MISSING_API_KEY',
+  'VERTEX_API_DISABLED',
+  'GOOGLE_AVATAR_NOT_ALLOWLISTED',
+  'VOICE_CONSENT_VERIFICATION_FAILED',
+  'AVATAR_NOT_FOUND',
+  'AVATAR_PREP_FAILED',
+  'GEMINI_DISCONNECTED',
+]);
+
+export function isFatalSessionErrorCode(code: string): boolean {
+  return FATAL_SESSION_ERROR_CODES.has(code);
+}

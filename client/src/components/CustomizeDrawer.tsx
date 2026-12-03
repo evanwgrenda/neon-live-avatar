@@ -1,26 +1,64 @@
-import { useRef, useState, type DragEvent } from 'react';
-import { AudioLines, Image as ImageIcon, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import {
+  Image as ImageIcon,
+  Mic,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   AVAILABLE_THINKING_LEVELS,
+  GOOGLE_VOICE_CONSENT_PHRASE,
+  type AvatarEngine,
+  type EngineCapabilitiesMap,
+  type GoogleAvatarMode,
   type PersonaResponse,
   type ThinkingLevel,
+  type WavFormatInfo,
 } from '../../../shared/protocol';
 import {
   resetAvatar,
+  resetConsentClip,
   resetVoiceSample,
   uploadAvatarFile,
+  uploadConsentFile,
   uploadVoiceFile,
 } from '../api/client';
+import {
+  BrowserWavRecorder,
+  transcodeAudioFileToWav24k,
+} from '../audio/wavRecorder';
+import {
+  formatAvatarEngineLabel,
+  getEngineReadiness,
+} from '../avatar/engines/engineState';
 import { trackNeonEvent } from '../utils/telemetry';
+
+const ENGINE_SWITCHER_ORDER: readonly AvatarEngine[] = [
+  'anam',
+  'google-live-avatar',
+  'local-webgl',
+] as const;
 
 interface CustomizeDrawerProps {
   open: boolean;
   onClose: () => void;
   persona: PersonaResponse | null;
+  engines: EngineCapabilitiesMap | null;
+  selectedAvatarEngine: AvatarEngine;
+  googleAvatarMode: GoogleAvatarMode;
+  googleAvatarName: string;
+  anamAvatarIdOverride: string;
   selectedVoiceId: string;
   selectedThinkingLevel: ThinkingLevel;
   useVoiceSample: boolean;
   sessionActive: boolean;
+  onAvatarEngineChange: (engine: AvatarEngine) => void;
+  onGoogleAvatarModeChange: (mode: GoogleAvatarMode) => void;
+  onGoogleAvatarNameChange: (name: string) => void;
+  onAnamAvatarIdOverrideChange: (avatarId: string) => void;
   onVoiceChange: (voiceId: string) => void;
   onThinkingLevelChange: (level: ThinkingLevel) => void;
   onUseVoiceSampleChange: (enabled: boolean) => void;
@@ -29,14 +67,37 @@ interface CustomizeDrawerProps {
   onReconnectSession: () => void;
 }
 
+function formatTimer(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatWavSummary(wav?: WavFormatInfo | null): string | null {
+  if (!wav) return null;
+  const khz = Math.round(wav.sampleRate / 1000);
+  const ch = wav.channels === 1 ? 'mono' : `${wav.channels}ch`;
+  return `${khz}kHz · ${wav.bitsPerSample}-bit ${ch} · ${wav.durationSec.toFixed(1)}s`;
+}
+
 export function CustomizeDrawer({
   open,
   onClose,
   persona,
+  engines,
+  selectedAvatarEngine,
+  googleAvatarMode,
+  googleAvatarName,
+  anamAvatarIdOverride,
   selectedVoiceId,
   selectedThinkingLevel,
   useVoiceSample,
   sessionActive,
+  onAvatarEngineChange,
+  onGoogleAvatarModeChange,
+  onGoogleAvatarNameChange,
+  onAnamAvatarIdOverrideChange,
   onVoiceChange,
   onThinkingLevelChange,
   onUseVoiceSampleChange,
@@ -46,14 +107,75 @@ export function CustomizeDrawer({
 }: CustomizeDrawerProps) {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const voiceInputRef = useRef<HTMLInputElement | null>(null);
+  const consentInputRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<BrowserWavRecorder | null>(null);
 
   const [avatarDragging, setAvatarDragging] = useState(false);
-  const [voiceDragging, setVoiceDragging] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [consentBusy, setConsentBusy] = useState(false);
+  const [recordingTarget, setRecordingTarget] = useState<'voice' | 'consent' | null>(null);
+  const [recordElapsedSec, setRecordElapsedSec] = useState(0);
+  const [recordLevel, setRecordLevel] = useState(0);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
+  const [consentPreviewUrl, setConsentPreviewUrl] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
 
+  // Stop any active recording when drawer closes or unmounts
+  useEffect(() => {
+    if (!open && recorderRef.current?.isRecording()) {
+      void recorderRef.current.cancel();
+      setRecordingTarget(null);
+      setRecordElapsedSec(0);
+      setRecordLevel(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      void recorderRef.current?.cancel();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (voicePreviewUrl) URL.revokeObjectURL(voicePreviewUrl);
+    };
+  }, [voicePreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (consentPreviewUrl) URL.revokeObjectURL(consentPreviewUrl);
+    };
+  }, [consentPreviewUrl]);
+
   if (!open) return null;
+
+  const activeEngines = engines ?? persona?.engines ?? null;
+  const selectedEngineReadiness = getEngineReadiness(
+    selectedAvatarEngine,
+    activeEngines,
+    anamAvatarIdOverride,
+  );
+  const googleCapabilities = activeEngines?.['google-live-avatar'];
+  const anamCapabilities = activeEngines?.anam;
+  const prebuiltAvatars = googleCapabilities?.availablePrebuiltAvatars ?? [googleAvatarName || 'Ben'];
+  const consentPhrase = persona?.consentPhrase ?? GOOGLE_VOICE_CONSENT_PHRASE;
+
+  const setPreviewBlob = (target: 'voice' | 'consent', blob: Blob | null) => {
+    const nextUrl = blob ? URL.createObjectURL(blob) : null;
+    if (target === 'voice') {
+      setVoicePreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+    } else {
+      setConsentPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return nextUrl;
+      });
+    }
+  };
 
   const handleAvatarUpload = async (file: File) => {
     setAvatarBusy(true);
@@ -63,7 +185,7 @@ export function CustomizeDrawer({
       trackNeonEvent('upload_avatar', file.name);
       onAvatarUpdated(res.avatarUrl, true);
       await onPersonaRefresh();
-      setFeedback({ text: `Portrait updated (${file.name}). Re-mapping facial landmarks live.` });
+      setFeedback({ text: `Portrait updated (${file.name}). Re-mapping live.` });
     } catch (err) {
       setFeedback({
         text: err instanceof Error ? err.message : 'Failed to upload avatar photo.',
@@ -92,26 +214,144 @@ export function CustomizeDrawer({
     }
   };
 
-  const handleVoiceUpload = async (file: File) => {
-    setVoiceBusy(true);
+  const uploadPreparedClip = async (
+    target: 'voice' | 'consent',
+    clipFile: File,
+    clipBlob: Blob,
+    durationSec: number,
+    viaRecorder: boolean,
+  ) => {
+    if (target === 'voice') setVoiceBusy(true);
+    else setConsentBusy(true);
     setFeedback(null);
+
     try {
-      const res = await uploadVoiceFile(file);
-      trackNeonEvent('upload_voice', file.name);
-      onUseVoiceSampleChange(true);
-      await onPersonaRefresh();
-      setFeedback({
-        text: res.voiceModeNote
-          ? `Voice sample saved (${res.filename}). ${res.voiceModeNote}`
-          : `Voice sample saved (${res.filename}).`,
-      });
+      if (target === 'voice') {
+        const res = await uploadVoiceFile(clipFile);
+        setPreviewBlob('voice', clipBlob);
+        if (viaRecorder) {
+          trackNeonEvent('record_voice_sample', `${durationSec.toFixed(1)}s`);
+        } else {
+          trackNeonEvent('upload_voice', clipFile.name);
+        }
+        if (res.voiceReplicationReady) {
+          onUseVoiceSampleChange(true);
+        }
+        await onPersonaRefresh();
+        setFeedback({
+          text: res.voiceReplicationReady
+            ? `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV). Native Voice Replication is armed!`
+            : `Voice sample saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 2 consent clip.`,
+        });
+      } else {
+        const res = await uploadConsentFile(clipFile);
+        setPreviewBlob('consent', clipBlob);
+        if (viaRecorder) {
+          trackNeonEvent('record_consent_clip', `${durationSec.toFixed(1)}s`);
+        }
+        if (res.voiceReplicationReady) {
+          onUseVoiceSampleChange(true);
+        }
+        await onPersonaRefresh();
+        setFeedback({
+          text: res.voiceReplicationReady
+            ? `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV). Native Voice Replication is armed!`
+            : `Consent clip saved (${durationSec.toFixed(1)}s · 24kHz WAV). Now record or upload Step 1 voice sample.`,
+        });
+      }
     } catch (err) {
       setFeedback({
-        text: err instanceof Error ? err.message : 'Failed to upload voice sample.',
+        text:
+          err instanceof Error
+            ? err.message
+            : `Failed to upload ${target === 'voice' ? 'voice sample' : 'consent clip'}.`,
         isError: true,
       });
     } finally {
-      setVoiceBusy(false);
+      if (target === 'voice') setVoiceBusy(false);
+      else setConsentBusy(false);
+    }
+  };
+
+  const handleAudioFileUpload = async (target: 'voice' | 'consent', file: File) => {
+    if (target === 'voice') setVoiceBusy(true);
+    else setConsentBusy(true);
+    setFeedback({
+      text: `Converting ${file.name} to exact 24kHz 16-bit mono WAV…`,
+    });
+
+    try {
+      const encoded = await transcodeAudioFileToWav24k(
+        file,
+        target === 'voice' ? 'voice-sample.wav' : 'consent-clip.wav',
+      );
+      await uploadPreparedClip(target, encoded.file, encoded.blob, encoded.durationSec, false);
+    } catch (err) {
+      if (target === 'voice') setVoiceBusy(false);
+      else setConsentBusy(false);
+      setFeedback({
+        text:
+          err instanceof Error
+            ? `Unable to decode audio file (${err.message}). Try WAV, MP3, WebM, or record directly.`
+            : 'Unable to convert uploaded audio file to 24kHz WAV.',
+        isError: true,
+      });
+    }
+  };
+
+  const handleToggleRecord = async (target: 'voice' | 'consent') => {
+    setFeedback(null);
+
+    // Stop active recording if clicking the active recorder
+    if (recordingTarget === target && recorderRef.current?.isRecording()) {
+      const clip = await recorderRef.current.stop();
+      setRecordingTarget(null);
+      setRecordElapsedSec(0);
+      setRecordLevel(0);
+      if (!clip || clip.durationSec < 0.6) {
+        setFeedback({
+          text: 'Recording was too short. Please record at least a few seconds of clear speech.',
+          isError: true,
+        });
+        return;
+      }
+      await uploadPreparedClip(target, clip.file, clip.blob, clip.durationSec, true);
+      return;
+    }
+
+    // Cancel any other active recording before starting
+    if (recorderRef.current?.isRecording()) {
+      await recorderRef.current.cancel();
+    }
+
+    const filename = target === 'voice' ? 'voice-sample.wav' : 'consent-clip.wav';
+    const recorder = new BrowserWavRecorder({
+      maxDurationSec: target === 'voice' ? 35 : 25,
+      onLevel: (rms) => setRecordLevel(rms),
+      onTick: (sec) => setRecordElapsedSec(sec),
+      onAutoStop: (clip) => {
+        setRecordingTarget(null);
+        setRecordElapsedSec(0);
+        setRecordLevel(0);
+        void uploadPreparedClip(target, clip.file, clip.blob, clip.durationSec, true);
+      },
+    });
+    recorderRef.current = recorder;
+
+    try {
+      await recorder.start(filename);
+      setRecordingTarget(target);
+      setRecordElapsedSec(0);
+      setRecordLevel(0);
+    } catch (err) {
+      setRecordingTarget(null);
+      setFeedback({
+        text:
+          err instanceof Error
+            ? `Microphone recording failed: ${err.message}`
+            : 'Unable to start microphone recording.',
+        isError: true,
+      });
     }
   };
 
@@ -120,6 +360,7 @@ export function CustomizeDrawer({
     setFeedback(null);
     try {
       await resetVoiceSample();
+      setPreviewBlob('voice', null);
       onUseVoiceSampleChange(false);
       await onPersonaRefresh();
       setFeedback({ text: 'Voice sample cleared; using Gemini Live preset voice.' });
@@ -133,18 +374,34 @@ export function CustomizeDrawer({
     }
   };
 
-  const onDropFile = (
-    e: DragEvent<HTMLDivElement>,
-    kind: 'avatar' | 'voice',
-  ) => {
-    e.preventDefault();
-    if (kind === 'avatar') setAvatarDragging(false);
-    else setVoiceDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (!file) return;
-    if (kind === 'avatar') void handleAvatarUpload(file);
-    else void handleVoiceUpload(file);
+  const handleConsentReset = async () => {
+    setConsentBusy(true);
+    setFeedback(null);
+    try {
+      await resetConsentClip();
+      setPreviewBlob('consent', null);
+      onUseVoiceSampleChange(false);
+      await onPersonaRefresh();
+      setFeedback({ text: 'Verbal consent clip cleared.' });
+    } catch (err) {
+      setFeedback({
+        text: err instanceof Error ? err.message : 'Failed to clear consent clip.',
+        isError: true,
+      });
+    } finally {
+      setConsentBusy(false);
+    }
   };
+
+  const onDropAvatar = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setAvatarDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void handleAvatarUpload(file);
+  };
+
+  const clipStepCount =
+    (persona?.hasVoiceSample ? 1 : 0) + (persona?.hasConsentClip ? 1 : 0);
 
   return (
     <>
@@ -175,10 +432,141 @@ export function CustomizeDrawer({
             </div>
           )}
 
-          {/* Section 1: Portrait Headshot Upload */}
+          {/* Section 1: Pluggable 3-Engine Avatar Switcher */}
+          <section className="drawer-section" data-testid="engine-switcher-section">
+            <div className="section-label">
+              <span>01 · Avatar Engine</span>
+              <span>{selectedEngineReadiness.badge}</span>
+            </div>
+
+            <div className="engine-grid" role="radiogroup" aria-label="Avatar rendering engine">
+              {ENGINE_SWITCHER_ORDER.map((engineId) => {
+                const status = getEngineReadiness(engineId, activeEngines, anamAvatarIdOverride);
+                const selected = selectedAvatarEngine === engineId;
+                return (
+                  <button
+                    key={engineId}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`engine-option-btn${selected ? ' selected' : ''}`}
+                    onClick={() => {
+                      if (engineId !== selectedAvatarEngine) {
+                        trackNeonEvent('switch_avatar_engine', engineId);
+                        onAvatarEngineChange(engineId);
+                      }
+                    }}
+                    data-testid={`engine-option-${engineId}`}
+                  >
+                    <span className="engine-option-name">{formatAvatarEngineLabel(engineId)}</span>
+                    <span className={`engine-option-status${status.ready ? ' ready' : ''}`}>
+                      {status.badge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedAvatarEngine === 'anam' && (
+              <div className="voice-step-card">
+                <div className="field-row">
+                  <label className="field-label" htmlFor="anam-avatar-id-input">
+                    Anam Avatar ID Override (optional)
+                  </label>
+                  <input
+                    id="anam-avatar-id-input"
+                    type="text"
+                    className="wire-input"
+                    value={anamAvatarIdOverride}
+                    onChange={(e) => onAnamAvatarIdOverrideChange(e.target.value)}
+                    placeholder={anamCapabilities?.avatarId || 'Paste Anam Lab Avatar ID…'}
+                    data-testid="anam-avatar-id-input"
+                  />
+                </div>
+                <p className="inline-note">{selectedEngineReadiness.note}</p>
+                {!selectedEngineReadiness.ready && (
+                  <p className="inline-note">
+                    Set <span className="notice-code">ANAM_API_KEY</span> and{' '}
+                    <span className="notice-code">ANAM_AVATAR_ID</span> in{' '}
+                    <span className="notice-code">.env</span> (or enter an Avatar ID above once{' '}
+                    <span className="notice-code">ANAM_API_KEY</span> is configured).
+                  </p>
+                )}
+              </div>
+            )}
+
+            {selectedAvatarEngine === 'google-live-avatar' && (
+              <div className="voice-step-card">
+                <div className="field-row">
+                  <span className="field-label">Google Live Avatar Source</span>
+                  <div
+                    className="segmented-grid-2"
+                    role="radiogroup"
+                    aria-label="Google Live Avatar mode"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={googleAvatarMode === 'custom-photo'}
+                      className={`segment-btn${googleAvatarMode === 'custom-photo' ? ' selected' : ''}`}
+                      onClick={() => onGoogleAvatarModeChange('custom-photo')}
+                      data-testid="google-mode-custom-photo"
+                    >
+                      Custom Headshot
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={googleAvatarMode === 'prebuilt'}
+                      className={`segment-btn${googleAvatarMode === 'prebuilt' ? ' selected' : ''}`}
+                      onClick={() => onGoogleAvatarModeChange('prebuilt')}
+                      data-testid="google-mode-prebuilt"
+                    >
+                      Prebuilt Avatar
+                    </button>
+                  </div>
+                </div>
+
+                {googleAvatarMode === 'prebuilt' && (
+                  <div className="field-row">
+                    <label className="field-label" htmlFor="google-prebuilt-select">
+                      Prebuilt Google Avatar
+                    </label>
+                    <select
+                      id="google-prebuilt-select"
+                      className="wire-select"
+                      value={googleAvatarName}
+                      onChange={(e) => onGoogleAvatarNameChange(e.target.value)}
+                      data-testid="google-prebuilt-select"
+                    >
+                      {prebuiltAvatars.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <p className="inline-note">
+                  Model:{' '}
+                  <span className="notice-code">
+                    {googleCapabilities?.model ?? 'gemini-3.8-live'}
+                  </span>{' '}
+                  · {selectedEngineReadiness.note}
+                </p>
+              </div>
+            )}
+
+            {selectedAvatarEngine === 'local-webgl' && (
+              <p className="inline-note">{selectedEngineReadiness.note}</p>
+            )}
+          </section>
+
+          {/* Section 2: Portrait Headshot Upload */}
           <section className="drawer-section">
             <div className="section-label">
-              <span>01 · Portrait Likeness</span>
+              <span>02 · Portrait Likeness</span>
               {persona?.isCustomAvatar && (
                 <button
                   type="button"
@@ -221,38 +609,29 @@ export function CustomizeDrawer({
                 setAvatarDragging(true);
               }}
               onDragLeave={() => setAvatarDragging(false)}
-              onDrop={(e) => onDropFile(e, 'avatar')}
+              onDrop={onDropAvatar}
               data-testid="avatar-upload-dropzone"
             >
               <ImageIcon size={20} color="#FF7A1A" />
               <div className="dropzone-title">
                 {avatarBusy ? 'Uploading & mapping face…' : 'Drop a new headshot or click to pick'}
               </div>
-              <div className="dropzone-sub">JPG, PNG, or WebP · up to 10 MB · updates live</div>
+              <div className="dropzone-sub">
+                JPG, PNG, or WebP · used by Local WebGL &amp; Google Live Custom Photo
+              </div>
             </div>
           </section>
 
-          {/* Section 2: Voice & Gemini 4 Live Settings */}
+          {/* Section 3: Native Gemini Voice Cloning Studio & Live Settings */}
           <section className="drawer-section">
             <div className="section-label">
-              <span>02 · Voice &amp; Gemini 4 Live</span>
-              {persona?.hasVoiceSample && (
-                <button
-                  type="button"
-                  className="wire-btn"
-                  style={{ padding: '4px 10px', fontSize: '11px' }}
-                  onClick={() => void handleVoiceReset()}
-                  disabled={voiceBusy}
-                >
-                  <RotateCcw size={12} />
-                  <span>Clear Clip</span>
-                </button>
-              )}
+              <span>03 · Voice &amp; Gemini 4 Live</span>
+              <span>{persona?.voiceReplicationReady ? '✦ Cloned Ready' : 'Preset Voice'}</span>
             </div>
 
             <div className="field-row">
               <label className="field-label" htmlFor="voice-preset-select">
-                Gemini Live Native Voice
+                Gemini Live Preset Voice (Fallback)
               </label>
               <select
                 id="voice-preset-select"
@@ -262,7 +641,11 @@ export function CustomizeDrawer({
                 data-testid="voice-preset-select"
               >
                 {(persona?.availableVoices ?? [
-                  { id: selectedVoiceId, label: selectedVoiceId, description: 'Default native voice' },
+                  {
+                    id: selectedVoiceId,
+                    label: selectedVoiceId,
+                    description: 'Default native voice',
+                  },
                 ]).map((voice) => (
                   <option key={voice.id} value={voice.id}>
                     {voice.label} — {voice.description}
@@ -290,78 +673,233 @@ export function CustomizeDrawer({
               </div>
             </div>
 
-            <input
-              ref={voiceInputRef}
-              type="file"
-              accept="audio/wav,audio/mpeg,audio/mp3,audio/webm,audio/mp4,audio/x-m4a,.wav,.mp3,.webm,.m4a"
-              hidden
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleVoiceUpload(file);
-                e.target.value = '';
-              }}
-            />
-
-            <div
-              className={`dropzone${voiceDragging ? ' dragging' : ''}`}
-              role="button"
-              tabIndex={0}
-              onClick={() => voiceInputRef.current?.click()}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  voiceInputRef.current?.click();
-                }
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setVoiceDragging(true);
-              }}
-              onDragLeave={() => setVoiceDragging(false)}
-              onDrop={(e) => onDropFile(e, 'voice')}
-              data-testid="voice-upload-dropzone"
-            >
-              {persona?.hasVoiceSample ? (
-                <AudioLines size={20} color="#FFF3D6" />
-              ) : (
-                <Upload size={18} color="#FF7A1A" />
-              )}
-              <div className="dropzone-title">
-                {voiceBusy
-                  ? 'Uploading voice reference…'
-                  : persona?.hasVoiceSample
-                    ? `Active clip: ${persona.voiceSampleFilename ?? 'custom voice'}`
-                    : 'Upload optional voice reference clip'}
+            {/* In-Browser Native Gemini 4 Live Voice Cloning Studio */}
+            <div className="voice-studio-card" data-testid="voice-cloning-studio">
+              <div className="voice-studio-header">
+                <span className="voice-studio-title">Native Gemini Voice Cloning Studio</span>
+                <span
+                  className={`voice-status-badge${persona?.voiceReplicationReady ? ' armed' : ''}`}
+                  data-testid="voice-replication-badge"
+                >
+                  {persona?.voiceReplicationReady
+                    ? '✦ Native Voice Replication Armed'
+                    : `✧ ${clipStepCount}/2 Clips Saved`}
+                </span>
               </div>
-              <div className="dropzone-sub">WAV, MP3, WebM, or M4A · up to 15 MB</div>
-            </div>
 
-            {persona?.hasVoiceSample && (
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  fontSize: '12px',
-                  color: 'var(--text-body)',
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={useVoiceSample}
-                  onChange={(e) => onUseVoiceSampleChange(e.target.checked)}
-                />
-                <span>Request uploaded voice clip on next session</span>
-              </label>
-            )}
-
-            {persona?.voiceModeNote && (
               <p className="inline-note">
-                <strong style={{ color: 'var(--neon-core)', fontWeight: 500 }}>Voice mode:</strong>{' '}
-                {persona.voiceModeNote}
+                Record directly in your browser or upload any audio clip — auto-encoded to exact{' '}
+                <span className="notice-code">24kHz 16-bit mono WAV</span> for Gemini 4 Live.
               </p>
-            )}
+
+              {/* Step 1: Voice Sample (10-30s) */}
+              <div className="voice-step-card" data-testid="voice-step-sample">
+                <div className="voice-step-top">
+                  <span className="voice-step-label">Step 1 · Voice Sample (10–30s)</span>
+                  {persona?.hasVoiceSample && (
+                    <button
+                      type="button"
+                      className="wire-btn"
+                      style={{ padding: '3px 9px', fontSize: '10.5px' }}
+                      onClick={() => void handleVoiceReset()}
+                      disabled={voiceBusy || recordingTarget === 'voice'}
+                      data-testid="clear-voice-sample-btn"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  ref={voiceInputRef}
+                  type="file"
+                  accept="audio/wav,audio/mpeg,audio/mp3,audio/webm,audio/mp4,audio/x-m4a,.wav,.mp3,.webm,.m4a"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleAudioFileUpload('voice', file);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="voice-step-actions">
+                  <button
+                    type="button"
+                    className={`record-btn${recordingTarget === 'voice' ? ' recording' : ''}`}
+                    onClick={() => void handleToggleRecord('voice')}
+                    disabled={voiceBusy || recordingTarget === 'consent'}
+                    data-testid="record-voice-sample-btn"
+                  >
+                    {recordingTarget === 'voice' ? <Square size={12} /> : <Mic size={13} />}
+                    <span>
+                      {recordingTarget === 'voice'
+                        ? 'Stop & Save'
+                        : persona?.hasVoiceSample
+                          ? 'Re-record Sample'
+                          : 'Record Sample'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="wire-btn"
+                    style={{ padding: '7px 11px', fontSize: '12px' }}
+                    onClick={() => voiceInputRef.current?.click()}
+                    disabled={voiceBusy || recordingTarget !== null}
+                    data-testid="upload-voice-sample-btn"
+                  >
+                    <Upload size={12} />
+                    <span>{voiceBusy ? 'Encoding…' : 'Upload Audio'}</span>
+                  </button>
+                </div>
+
+                {recordingTarget === 'voice' && (
+                  <div className="record-live-strip" data-testid="voice-recording-meter">
+                    <span>● {formatTimer(recordElapsedSec)}</span>
+                    <div className="record-meter-track">
+                      <div
+                        className="record-meter-fill"
+                        style={{ width: `${Math.min(100, Math.round(recordLevel * 480))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {persona?.hasVoiceSample && (
+                  <div className="clip-meta-line">
+                    <span style={{ color: 'var(--neon-core)' }}>
+                      ✦ {persona.voiceSampleFilename ?? 'voice.wav'}
+                    </span>
+                    <span>{formatWavSummary(persona.voiceSampleWav) ?? 'Saved'}</span>
+                  </div>
+                )}
+
+                {voicePreviewUrl && (
+                  <audio className="audio-preview" controls src={voicePreviewUrl} />
+                )}
+              </div>
+
+              {/* Step 2: Verbal Consent Clip */}
+              <div className="voice-step-card" data-testid="voice-step-consent">
+                <div className="voice-step-top">
+                  <span className="voice-step-label">Step 2 · Verbal Consent Clip</span>
+                  {persona?.hasConsentClip && (
+                    <button
+                      type="button"
+                      className="wire-btn"
+                      style={{ padding: '3px 9px', fontSize: '10.5px' }}
+                      onClick={() => void handleConsentReset()}
+                      disabled={consentBusy || recordingTarget === 'consent'}
+                      data-testid="clear-consent-clip-btn"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                </div>
+
+                <blockquote className="consent-quote" data-testid="consent-phrase-text">
+                  “{consentPhrase}”
+                </blockquote>
+
+                <input
+                  ref={consentInputRef}
+                  type="file"
+                  accept="audio/wav,audio/mpeg,audio/mp3,audio/webm,audio/mp4,audio/x-m4a,.wav,.mp3,.webm,.m4a"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleAudioFileUpload('consent', file);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="voice-step-actions">
+                  <button
+                    type="button"
+                    className={`record-btn${recordingTarget === 'consent' ? ' recording' : ''}`}
+                    onClick={() => void handleToggleRecord('consent')}
+                    disabled={consentBusy || recordingTarget === 'voice'}
+                    data-testid="record-consent-clip-btn"
+                  >
+                    {recordingTarget === 'consent' ? <Square size={12} /> : <Mic size={13} />}
+                    <span>
+                      {recordingTarget === 'consent'
+                        ? 'Stop & Save'
+                        : persona?.hasConsentClip
+                          ? 'Re-record Consent'
+                          : 'Record Consent'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="wire-btn"
+                    style={{ padding: '7px 11px', fontSize: '12px' }}
+                    onClick={() => consentInputRef.current?.click()}
+                    disabled={consentBusy || recordingTarget !== null}
+                    data-testid="upload-consent-clip-btn"
+                  >
+                    <Upload size={12} />
+                    <span>{consentBusy ? 'Encoding…' : 'Upload Consent'}</span>
+                  </button>
+                </div>
+
+                {recordingTarget === 'consent' && (
+                  <div className="record-live-strip" data-testid="consent-recording-meter">
+                    <span>● {formatTimer(recordElapsedSec)}</span>
+                    <div className="record-meter-track">
+                      <div
+                        className="record-meter-fill"
+                        style={{ width: `${Math.min(100, Math.round(recordLevel * 480))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {persona?.hasConsentClip && (
+                  <div className="clip-meta-line">
+                    <span style={{ color: 'var(--neon-core)' }}>
+                      ✦ {persona.consentClipFilename ?? 'consent.wav'}
+                    </span>
+                    <span>{formatWavSummary(persona.consentClipWav) ?? 'Saved'}</span>
+                  </div>
+                )}
+
+                {consentPreviewUrl && (
+                  <audio className="audio-preview" controls src={consentPreviewUrl} />
+                )}
+              </div>
+
+              {(persona?.hasVoiceSample || persona?.voiceReplicationReady) && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '12px',
+                    color: 'var(--text-body)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={useVoiceSample}
+                    onChange={(e) => onUseVoiceSampleChange(e.target.checked)}
+                    data-testid="use-voice-sample-checkbox"
+                  />
+                  <span>Use native cloned voice on next live session</span>
+                </label>
+              )}
+
+              {persona?.voiceModeNote && (
+                <p className="inline-note">
+                  <strong style={{ color: 'var(--neon-core)', fontWeight: 500 }}>Voice status:</strong>{' '}
+                  {persona.voiceModeNote}
+                </p>
+              )}
+            </div>
 
             {sessionActive && (
               <button
@@ -379,10 +917,10 @@ export function CustomizeDrawer({
             )}
           </section>
 
-          {/* Section 3: Grounded Persona Summary */}
+          {/* Section 4: Grounded Persona Summary */}
           <section className="drawer-section">
             <div className="section-label">
-              <span>03 · Grounded Persona Knowledge</span>
+              <span>04 · Grounded Persona Knowledge</span>
               <span>{persona ? `${persona.factCount} facts` : '—'}</span>
             </div>
 

@@ -221,12 +221,30 @@ select {
 }
 
 .portrait-canvas,
-.portrait-overlay {
+.portrait-overlay,
+.portrait-still,
+.portrait-video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
+}
+
+.portrait-still,
+.portrait-video {
+  object-fit: cover;
+  object-position: center 22%;
+}
+
+.portrait-video {
+  opacity: 0;
+  transition: opacity 0.28s ease;
+  background: var(--bg-void);
+}
+
+.portrait-video.visible {
+  opacity: 1;
 }
 
 .portrait-overlay {
@@ -245,6 +263,58 @@ select {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--text-muted);
+  padding: 20px;
+  text-align: center;
+}
+
+.engine-setup-card {
+  position: absolute;
+  inset: 14px;
+  border-radius: 164px 164px 30px 30px;
+  background: rgba(7, 3, 1, 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 122, 26, 0.44);
+  box-shadow: inset 0 0 24px rgba(184, 56, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 20px;
+  text-align: center;
+  z-index: 4;
+}
+
+.engine-setup-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--neon-core);
+}
+
+.engine-setup-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-body);
+  max-width: 265px;
+}
+
+.engine-setup-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.engine-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 4px;
 }
 
 /* Status Pill docked cleanly below aperture */
@@ -726,8 +796,240 @@ select {
   outline: none;
 }
 
-.wire-select:focus {
+.wire-select:focus,
+.wire-input:focus {
   border-color: var(--neon-amber);
+}
+
+.wire-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(7, 3, 1, 0.75);
+  border: 1px solid rgba(255, 122, 26, 0.28);
+  color: var(--text-body);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.wire-input::placeholder {
+  color: var(--text-muted);
+}
+
+.engine-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+}
+
+.engine-option-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 122, 26, 0.22);
+  background: rgba(7, 3, 1, 0.62);
+  color: var(--text-body);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.18s ease;
+}
+
+.engine-option-btn:hover {
+  border-color: rgba(255, 122, 26, 0.52);
+}
+
+.engine-option-btn.selected {
+  color: var(--neon-core);
+  border-color: rgba(255, 122, 26, 0.78);
+  background: rgba(42, 20, 9, 0.9);
+  box-shadow:
+    inset 0 0 10px rgba(255, 122, 26, 0.16),
+    0 0 14px rgba(255, 122, 26, 0.2);
+}
+
+.engine-option-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--neon-core);
+}
+
+.engine-option-status {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.engine-option-status.ready {
+  color: var(--neon-amber);
+}
+
+.segmented-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.voice-studio-card {
+  padding: 13px;
+  border-radius: 12px;
+  background: rgba(7, 3, 1, 0.62);
+  border: 1px solid rgba(255, 122, 26, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.voice-studio-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-studio-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--neon-core);
+}
+
+.voice-status-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 122, 26, 0.3);
+  color: var(--text-muted);
+  background: rgba(22, 13, 8, 0.88);
+  white-space: nowrap;
+}
+
+.voice-status-badge.armed {
+  color: var(--neon-core);
+  border-color: rgba(255, 122, 26, 0.78);
+  background: rgba(46, 22, 10, 0.92);
+  box-shadow: 0 0 12px rgba(255, 122, 26, 0.24);
+}
+
+.voice-step-card {
+  padding: 11px;
+  border-radius: 10px;
+  background: rgba(22, 13, 8, 0.78);
+  border: 1px solid rgba(255, 122, 26, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.voice-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-step-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--neon-amber);
+}
+
+.consent-quote {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(7, 3, 1, 0.72);
+  border-left: 2px solid var(--neon-amber);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--neon-core);
+  font-style: italic;
+}
+
+.voice-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.record-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 122, 26, 0.52);
+  background: rgba(34, 17, 8, 0.88);
+  color: var(--neon-core);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.record-btn:hover:not(:disabled) {
+  border-color: var(--neon-core);
+  box-shadow: 0 0 14px rgba(255, 122, 26, 0.25);
+}
+
+.record-btn.recording {
+  border-color: var(--neon-core);
+  background: rgba(84, 30, 8, 0.94);
+  box-shadow:
+    inset 0 0 10px rgba(255, 122, 26, 0.35),
+    0 0 18px rgba(255, 122, 26, 0.38);
+}
+
+.record-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.record-live-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--neon-core);
+}
+
+.record-meter-track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 122, 26, 0.16);
+  overflow: hidden;
+}
+
+.record-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--neon-ember), var(--neon-amber), var(--neon-core));
+  transition: width 0.06s linear;
+}
+
+.clip-meta-line {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.audio-preview {
+  width: 100%;
+  height: 30px;
+  filter: sepia(0.35) saturate(1.15) brightness(0.88);
 }
 
 .segmented-grid {
