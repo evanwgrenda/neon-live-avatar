@@ -26,7 +26,7 @@ dotenv.config({ path: path.join(REPO_ROOT, '.env'), quiet: true });
 dotenv.config({ path: path.join(SERVER_DIR, '.env'), quiet: true });
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-4-live';
-export const DEFAULT_GOOGLE_LIVE_AVATAR_MODEL = 'gemini-3.8-live';
+export const DEFAULT_GOOGLE_LIVE_AVATAR_MODEL = 'gemini-4-live';
 export const DEFAULT_GEMINI_VOICE_ID = 'Charon';
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'low';
 export const DEFAULT_GCP_PROJECT_ID = 'neon-christmas-2026';

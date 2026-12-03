@@ -86,7 +86,7 @@ npm run dev
 | `GEMINI_THINKING_LEVEL` | `low` | Adjustable Gemini 4 Live thinking depth (`minimal`, `low`, `medium`, `high`) |
 | `AVATAR_ENGINE` | `local-webgl` | Default avatar renderer: `local-webgl`, `google-live-avatar`, or `anam` |
 | `GOOGLE_LIVE_AVATAR_USE_VERTEX` | `true` | Route `google-live-avatar` through Vertex AI ADC (`aiplatform.googleapis.com`) |
-| `GOOGLE_LIVE_AVATAR_MODEL` | `gemini-3.8-live` | Vertex AI Live Avatar model ID (`Modality.VIDEO` + `avatarConfig`) |
+| `GOOGLE_LIVE_AVATAR_MODEL` | `gemini-4-live` | Vertex AI Live Avatar model ID (`Modality.VIDEO` + `avatarConfig`) |
 | `GOOGLE_LIVE_AVATAR_MODE` | `custom-photo` | Google Live Avatar mode (`custom-photo` auto-fitted to 704×1280 9:16 JPEG, or `prebuilt`) |
 | `GOOGLE_LIVE_AVATAR_NAME` | `Ben` | Default prebuilt Google Live Avatar name when `prebuilt` mode is selected |
 | `ANAM_API_KEY` | *(empty)* | Anam.ai API key (env, `.env`, or GCP Secret Manager via `ANAM_API_KEY_SECRET`) |
@@ -106,7 +106,7 @@ npm run dev
 
 1. **Local WebGL2 (`local-webgl` — default, zero extra keys):** Renders Evan's actual headshot with MediaPipe 478 facial landmarks and WebGL2 lip-sync driven by Gemini 4 Live 24 kHz PCM audio.
 2. **Anam.ai Audio Passthrough (`anam`):** Uses Gemini 4 Live as the brain & native voice and pipes 24 kHz Int16 LE mono PCM audio directly into Anam's WebRTC avatar (`POST /api/anam/session-token` -> `@anam-ai/js-sdk` `createAgentAudioInputStream({ encoding: 'pcm_s16le', sampleRate: 24000, channels: 1 })`). Requires `ANAM_API_KEY` and `ANAM_AVATAR_ID` from Anam Lab.
-3. **Google Cloud Native Live Avatars (`google-live-avatar`):** Connects to Vertex AI `gemini-3.8-live` with `responseModalities: [Modality.VIDEO]` and `avatarConfig` (auto-fitting your active headshot to 704×1280 9:16 JPEG for `custom-photo`, or choosing a prebuilt avatar such as `Ben`). Requires `aiplatform.googleapis.com` enabled on `GCP_PROJECT_ID` (and enterprise allowlisting for `custom-photo`).
+3. **Google Cloud Native Live Avatars (`google-live-avatar`):** Connects to Vertex AI `gemini-4-live` with `responseModalities: [Modality.VIDEO]` and `avatarConfig` (auto-fitting your active headshot to 704×1280 9:16 JPEG for `custom-photo`, or choosing a prebuilt avatar such as `Ben`). Requires `aiplatform.googleapis.com` enabled on `GCP_PROJECT_ID` (and enterprise allowlisting for `custom-photo`).
 
 ### Native Gemini 4 Live Voice Replication (Zero Mocking)
 

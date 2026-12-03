@@ -62,7 +62,7 @@ export type LiveSessionFactory = (
 /**
  * Default production Gemini Live session connector powered directly by `@google/genai`.
  * Supports both Gemini Developer API (`GEMINI_API_KEY`, `gemini-4-live`) and
- * Google Cloud Vertex AI ADC (`vertexai: true`, `gemini-3.8-live` for Native Live Avatars).
+ * Google Cloud Vertex AI ADC (`vertexai: true`, `gemini-4-live` for Native Live Avatars).
  */
 export const createGeminiLiveSession: LiveSessionFactory = async (req) => {
   const ai = req.useVertexAi

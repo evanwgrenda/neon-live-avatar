@@ -293,7 +293,7 @@ describe('Google Cloud Native Live Avatar Engine & Photo Prep', () => {
     // Check /api/health reports all 3 engines
     const health = (await (await fetch(`http://127.0.0.1:${port}/api/health`)).json()) as HealthResponse;
     expect(health.engines['local-webgl'].configured).toBe(true);
-    expect(health.engines['google-live-avatar'].model).toBe('gemini-3.8-live');
+    expect(health.engines['google-live-avatar'].model).toBe('gemini-4-live');
     expect(health.engines['google-live-avatar'].availablePrebuiltAvatars).toContain('Ben');
 
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/live`);
@@ -333,7 +333,7 @@ describe('Google Cloud Native Live Avatar Engine & Photo Prep', () => {
       type: 'session.ready',
       avatarEngine: 'google-live-avatar',
       googleAvatarMode: 'custom-photo',
-      model: 'gemini-3.8-live',
+      model: 'gemini-4-live',
     });
     expect(capturedRequests[0]?.useVertexAi).toBe(true);
     expect(capturedRequests[0]?.config.responseModalities).toEqual(['VIDEO']);
