@@ -9,7 +9,9 @@ import type {
   HealthResponse,
   PersonaResponse,
   VoiceEnrollResponse,
+  VoiceResetAllResponse,
   VoiceResetResponse,
+  VoiceTestSampleResponse,
   VoiceUploadResponse,
 } from '../../../shared/protocol';
 
@@ -113,6 +115,20 @@ export async function enrollReplicatedVoice(): Promise<VoiceEnrollResponse> {
     method: 'POST',
   });
   return parseJsonResponse<VoiceEnrollResponse>(res);
+}
+
+export async function resetAllVoiceClips(): Promise<VoiceResetAllResponse> {
+  const res = await fetch('/api/upload/voice-all', {
+    method: 'DELETE',
+  });
+  return parseJsonResponse<VoiceResetAllResponse>(res);
+}
+
+export async function testVoiceSample(): Promise<VoiceTestSampleResponse> {
+  const res = await fetch('/api/voice/test-sample', {
+    method: 'POST',
+  });
+  return parseJsonResponse<VoiceTestSampleResponse>(res);
 }
 
 export async function requestAnamSessionToken(

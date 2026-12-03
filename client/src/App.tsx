@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -50,12 +50,18 @@ import {
   getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
+  sanitizePresetVoiceId,
+  shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
   type ErrorBannerState,
 } from './utils/sessionUiState';
 import { trackNeonEvent } from './utils/telemetry';
+
+const LazyVoiceRecordPage = lazy(() =>
+  import('./components/VoiceRecordPage').then((m) => ({ default: m.VoiceRecordPage })),
+);
 
 function formatClock(): string {
   return new Date().toLocaleTimeString([], {
@@ -78,6 +84,8 @@ const INITIAL_GOOGLE_VIDEO_TELEMETRY: GoogleLiveVideoTelemetry = {
 };
 
 export function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [metadataLoaded, setMetadataLoaded] = useState<boolean>(false);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [persona, setPersona] = useState<PersonaResponse | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string>('/api/avatar-image');
@@ -187,19 +195,15 @@ export function App() {
         if (p.engines?.['google-live-avatar']?.defaultAvatarName) {
           setGoogleAvatarName(p.engines['google-live-avatar'].defaultAvatarName);
         }
-        if (
-          p.voiceId &&
-          !p.voiceId.startsWith('replicated:') &&
-          !p.voiceId.startsWith('voice_')
-        ) {
-          setSelectedVoiceId(p.voiceId);
-        }
+        setSelectedVoiceId(sanitizePresetVoiceId(p.voiceId, p.availableVoices));
         setSelectedThinkingLevel(p.thinkingLevel);
         setUseVoiceSample(Boolean(p.voiceReplicationReady));
       } else if (p.publicVisitorMode) {
         setUseVoiceSample(Boolean(p.voiceReplicationReady));
       }
+      setMetadataLoaded(true);
     } catch {
+      setMetadataLoaded(true);
       const isLocal =
         window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
       setErrorBanner({
@@ -218,12 +222,29 @@ export function App() {
   const publicVisitorMode = Boolean(persona?.publicVisitorMode ?? health?.publicVisitorMode);
   const uiPolicy = getVisitorModeUiPolicy(publicVisitorMode);
 
+  const navigateTo = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPathname(nextPath);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   useEffect(() => {
     if (publicVisitorMode) {
       setCustomizeOpen(false);
       setShowDiagnostics(false);
+      if (pathname.replace(/\/+$/, '') === '/record') {
+        window.history.replaceState({}, '', '/');
+        setPathname('/');
+      }
     }
-  }, [publicVisitorMode]);
+  }, [pathname, publicVisitorMode]);
 
   // Keep local speaker muting strictly synchronized with Anam WebRTC streaming
   useEffect(() => {
@@ -507,6 +528,8 @@ export function App() {
       },
     });
 
+    const safePresetVoiceId = sanitizePresetVoiceId(selectedVoiceId, persona?.availableVoices);
+
     wsRef.current = client;
     client.connect({
       avatarEngine: chosenEngine,
@@ -516,7 +539,7 @@ export function App() {
             googleAvatarName,
           }
         : {}),
-      voiceId: selectedVoiceId,
+      voiceId: safePresetVoiceId,
       thinkingLevel: selectedThinkingLevel,
       useVoiceSample: resolveEffectiveUseVoiceSample(
         useVoiceSample,
@@ -530,6 +553,7 @@ export function App() {
     googleAvatarMode,
     googleAvatarName,
     handleServerMessage,
+    persona?.availableVoices,
     persona?.voiceReplicationReady,
     publicVisitorMode,
     selectedAvatarEngine,
@@ -637,6 +661,22 @@ export function App() {
       ? `${rigTelemetry.source === 'mediapipe-478' ? 'MediaPipe 478' : 'Calibrated Rig'} · ${rigTelemetry.renderMode.toUpperCase()} (${rigTelemetry.triangleCount} tris)`
       : 'initializing';
   };
+
+  if (metadataLoaded && shouldRenderVoiceRecordPage(pathname, publicVisitorMode)) {
+    return (
+      <Suspense fallback={null}>
+        <LazyVoiceRecordPage
+          persona={persona}
+          onPersonaRefresh={refreshMetadata}
+          onVoiceReadyChange={setUseVoiceSample}
+          onNavigateHome={() => {
+            if (sessionActive) stopConversation();
+            navigateTo('/');
+          }}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -971,7 +1011,9 @@ export function App() {
           onGoogleAvatarModeChange={setGoogleAvatarMode}
           onGoogleAvatarNameChange={setGoogleAvatarName}
           onAnamAvatarIdOverrideChange={setAnamAvatarIdOverride}
-          onVoiceChange={setSelectedVoiceId}
+          onVoiceChange={(voiceId) =>
+            setSelectedVoiceId(sanitizePresetVoiceId(voiceId, persona?.availableVoices))
+          }
           onThinkingLevelChange={setSelectedThinkingLevel}
           onUseVoiceSampleChange={setUseVoiceSample}
           onAvatarUpdated={(url) => setAvatarUrl(url)}
@@ -981,6 +1023,10 @@ export function App() {
             window.setTimeout(() => {
               void startConversation();
             }, 120);
+          }}
+          onOpenRecordStudio={() => {
+            if (sessionActive) stopConversation();
+            navigateTo('/record');
           }}
         />
       )}

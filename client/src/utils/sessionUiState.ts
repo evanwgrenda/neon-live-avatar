@@ -4,6 +4,55 @@ import type { TranscriptItem } from '../components/TranscriptDrawer';
 
 export const DEFAULT_USE_VOICE_SAMPLE = true;
 
+export const KNOWN_PRESET_VOICES = [
+  'Charon',
+  'Puck',
+  'Fenrir',
+  'Orus',
+  'Kore',
+  'Aoede',
+  'Zephyr',
+  'Leda',
+] as const;
+
+/**
+ * Ensures the preset fallback `voiceId` sent in `session.start` is ALWAYS a valid Gemini
+ * preset voice (e.g. `Charon`), never a `replicated:...` or `voice_...` identifier that
+ * could cause Gemini Live to fall back to its default ~200Hz female voice.
+ */
+export function sanitizePresetVoiceId(
+  candidate: string | null | undefined,
+  availableVoices?: readonly { id: string }[],
+  fallback = 'Charon',
+): string {
+  const trimmed = (candidate ?? '').trim();
+  if (!trimmed) return fallback;
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('replicated:') || lower.startsWith('voice_')) {
+    return fallback;
+  }
+
+  const allowedIds =
+    availableVoices && availableVoices.length > 0
+      ? availableVoices.map((v) => v.id)
+      : [...KNOWN_PRESET_VOICES];
+  const matched = allowedIds.find((id) => id.toLowerCase() === lower);
+  return matched ?? fallback;
+}
+
+/**
+ * Gates the dedicated `/record` voice studio route: strictly disabled when
+ * `publicVisitorMode` is true so public visitors only ever see the locked avatar stage.
+ */
+export function shouldRenderVoiceRecordPage(
+  pathname: string,
+  publicVisitorMode: boolean,
+): boolean {
+  if (publicVisitorMode) return false;
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/record';
+}
+
 export interface ErrorBannerState {
   code: string;
   message: string;

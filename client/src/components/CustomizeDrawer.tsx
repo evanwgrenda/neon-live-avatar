@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import {
+  ArrowRight,
   Image as ImageIcon,
   Mic,
   RotateCcw,
@@ -67,6 +68,7 @@ interface CustomizeDrawerProps {
   onAvatarUpdated: (avatarUrl: string, isCustom: boolean) => void;
   onPersonaRefresh: () => Promise<void>;
   onReconnectSession: () => void;
+  onOpenRecordStudio?: () => void;
 }
 
 function formatTimer(seconds: number): string {
@@ -107,6 +109,7 @@ export function CustomizeDrawer({
   onAvatarUpdated,
   onPersonaRefresh,
   onReconnectSession,
+  onOpenRecordStudio,
 }: CustomizeDrawerProps) {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const voiceInputRef = useRef<HTMLInputElement | null>(null);
@@ -769,6 +772,25 @@ export function CustomizeDrawer({
                 <span className="notice-code">24kHz 16-bit mono WAV</span> and verified via Gemini
                 Voices API.
               </p>
+
+              {onOpenRecordStudio && (
+                <div>
+                  <a
+                    href="/record"
+                    className="wire-btn active"
+                    style={{ textDecoration: 'none', padding: '6px 12px', fontSize: '11.5px' }}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onClose();
+                      onOpenRecordStudio();
+                    }}
+                    data-testid="open-full-voice-studio-link"
+                  >
+                    <span>Open Full-Page Voice Studio</span>
+                    <ArrowRight size={12} />
+                  </a>
+                </div>
+              )}
 
               {enrollingVoice && (
                 <div className="inline-feedback" data-testid="voice-enrolling-status">

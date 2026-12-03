@@ -1032,6 +1032,206 @@ select {
   filter: sepia(0.35) saturate(1.15) brightness(0.88);
 }
 
+/* Full-Page /record Voice Studio (strictly local dev, warm-amber on #070301 void) */
+.record-page-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.record-page-main {
+  flex: 1;
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  padding: 12px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.record-hero {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.record-hero-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 300;
+  letter-spacing: 0.02em;
+  color: var(--neon-core);
+}
+
+.record-hero-sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  max-width: 560px;
+}
+
+.record-step-panel {
+  padding: 22px;
+  border-radius: 16px;
+  background: rgba(22, 13, 8, 0.84);
+  border: 1px solid rgba(255, 122, 26, 0.28);
+  box-shadow: 0 0 32px rgba(184, 56, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.record-step-panel.verified {
+  border-color: rgba(255, 122, 26, 0.65);
+  box-shadow:
+    inset 0 0 14px rgba(255, 122, 26, 0.1),
+    0 0 28px rgba(255, 122, 26, 0.14);
+}
+
+.record-step-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.record-step-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--neon-core);
+}
+
+.record-consent-hero {
+  margin: 0;
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: rgba(7, 3, 1, 0.82);
+  border: 1px solid rgba(255, 122, 26, 0.42);
+  border-left: 3px solid var(--neon-amber);
+  font-size: 19px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--neon-core);
+  text-shadow: 0 0 14px rgba(255, 122, 26, 0.25);
+}
+
+.record-controls-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: stretch;
+}
+
+.record-cta-big {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-width: 190px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 122, 26, 0.72);
+  background: linear-gradient(180deg, rgba(46, 22, 10, 0.92) 0%, rgba(22, 11, 5, 0.96) 100%);
+  color: var(--neon-core);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow:
+    inset 0 0 12px rgba(255, 122, 26, 0.2),
+    0 0 18px rgba(255, 122, 26, 0.2);
+  transition: all 0.18s ease;
+}
+
+.record-cta-big:hover:not(:disabled) {
+  border-color: var(--neon-core);
+  box-shadow:
+    inset 0 0 16px rgba(255, 122, 26, 0.3),
+    0 0 26px rgba(255, 122, 26, 0.34);
+}
+
+.record-cta-big.recording {
+  border-color: var(--neon-core);
+  background: rgba(88, 30, 8, 0.95);
+  box-shadow:
+    inset 0 0 14px rgba(255, 122, 26, 0.38),
+    0 0 28px rgba(255, 122, 26, 0.42);
+}
+
+.record-cta-big:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.pitch-proof-card {
+  padding: 16px;
+  border-radius: 12px;
+  background: rgba(7, 3, 1, 0.76);
+  border: 1px solid rgba(255, 122, 26, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pitch-metrics-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.pitch-metric-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(22, 13, 8, 0.9);
+  border: 1px solid rgba(255, 122, 26, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pitch-metric-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.pitch-metric-val {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  color: var(--neon-core);
+}
+
+.record-footer-cta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .record-controls-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pitch-metrics-row {
+    grid-template-columns: 1fr;
+  }
+
+  .record-consent-hero {
+    font-size: 16px;
+  }
+}
+
 .segmented-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);

@@ -8,6 +8,8 @@ import {
   getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
+  sanitizePresetVoiceId,
+  shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
   upsertTranscriptItem,
@@ -167,5 +169,21 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner,
     expect(buildLiveWebSocketUrl({ protocol: 'http:', host: 'localhost:5173' })).toBe(
       'ws://localhost:5173/ws/live',
     );
+  });
+
+  it('sanitizes preset voice IDs to block replicated:/voice_ strings and gates /record in Visitor Mode', () => {
+    expect(sanitizePresetVoiceId('replicated:voice.wav')).toBe('Charon');
+    expect(sanitizePresetVoiceId('voice_abc123')).toBe('Charon');
+    expect(sanitizePresetVoiceId('unknown-voice')).toBe('Charon');
+    expect(sanitizePresetVoiceId('')).toBe('Charon');
+    expect(sanitizePresetVoiceId('charon')).toBe('Charon');
+    expect(sanitizePresetVoiceId('Fenrir')).toBe('Fenrir');
+    expect(sanitizePresetVoiceId('puck', [{ id: 'Charon' }, { id: 'Puck' }])).toBe('Puck');
+
+    expect(shouldRenderVoiceRecordPage('/record', false)).toBe(true);
+    expect(shouldRenderVoiceRecordPage('/record/', false)).toBe(true);
+    expect(shouldRenderVoiceRecordPage('/', false)).toBe(false);
+    expect(shouldRenderVoiceRecordPage('/record', true)).toBe(false);
+    expect(shouldRenderVoiceRecordPage('/record/', true)).toBe(false);
   });
 });
