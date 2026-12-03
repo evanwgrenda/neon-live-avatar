@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { EngineCapabilitiesMap } from '../../../../shared/protocol';
 import {
   classifyVideoChunkMime,
@@ -12,6 +12,10 @@ import {
   resolveMseMimeType,
   shouldMuteLocalSpeaker,
 } from './engineState';
+import {
+  GoogleLiveVideoEngine,
+  type GoogleLiveVideoTelemetry,
+} from './googleLiveVideoEngine';
 
 const MOCK_CAPABILITIES: EngineCapabilitiesMap = {
   'local-webgl': {
@@ -116,5 +120,121 @@ describe('avatar engine state & PCM passthrough helpers', () => {
     expect(computeMseLiveEdgeSeek(0, 5.0, 4.5)).toBeNull();
     // Gently catches up to bufferedEnd - 0.15 when lag exceeds 0.75s
     expect(computeMseLiveEdgeSeek(0, 10.0, 8.8)).toBeCloseTo(9.85, 5);
+  });
+});
+
+describe('GoogleLiveVideoEngine (React StrictMode remount & MSE segments lifecycle)', () => {
+  const origMediaSource = globalThis.MediaSource;
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+
+  afterEach(() => {
+    if (origMediaSource === undefined) {
+      Reflect.deleteProperty(globalThis, 'MediaSource');
+    } else {
+      globalThis.MediaSource = origMediaSource;
+    }
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+  });
+
+  it('recovers cleanly after dispose() -> attach() (React 19 StrictMode) and streams fMP4 in segments mode', () => {
+    const appendedChunks: Uint8Array[] = [];
+    let observedMode = '';
+    let sourceOpenHandler: (() => void) | null = null;
+    let updateEndHandler: (() => void) | null = null;
+
+    class FakeSourceBuffer {
+      public mode = 'segments';
+      public updating = false;
+      public buffered = {
+        length: 1,
+        start: () => 0,
+        end: () => 0.4,
+      };
+      public addEventListener(event: string, fn: () => void) {
+        if (event === 'updateend') updateEndHandler = fn;
+      }
+      public appendBuffer(buf: ArrayBuffer | Uint8Array) {
+        const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+        appendedChunks.push(bytes);
+        observedMode = this.mode;
+        updateEndHandler?.();
+      }
+      public remove() {
+        updateEndHandler?.();
+      }
+    }
+
+    class FakeMediaSource {
+      public static isTypeSupported(mime: string): boolean {
+        return mime.includes('avc1.42C01F');
+      }
+      public readyState = 'open';
+      public addEventListener(event: string, fn: () => void) {
+        if (event === 'sourceopen') sourceOpenHandler = fn;
+      }
+      public addSourceBuffer(_mime: string) {
+        return new FakeSourceBuffer();
+      }
+      public endOfStream() {
+        this.readyState = 'ended';
+      }
+    }
+
+    globalThis.MediaSource = FakeMediaSource as unknown as typeof MediaSource;
+    URL.createObjectURL = () => 'blob:fake-mse-url';
+    URL.revokeObjectURL = () => undefined;
+
+    const listeners = new Map<string, () => void>();
+    const fakeVideoObj = {
+      src: '',
+      muted: true,
+      volume: 1,
+      paused: false,
+      readyState: 0,
+      currentTime: 0,
+      addEventListener: (ev: string, fn: () => void) => listeners.set(ev, fn),
+      removeEventListener: (ev: string) => listeners.delete(ev),
+      play: () => Promise.resolve(),
+      pause: () => undefined,
+      getAttribute: (name: string): string | null => (name === 'src' ? fakeVideoObj.src : null),
+      removeAttribute: (name: string) => {
+        if (name === 'src') fakeVideoObj.src = '';
+      },
+      load: () => undefined,
+    };
+    const fakeVideo = fakeVideoObj as unknown as HTMLVideoElement;
+
+    let latestTelemetry: GoogleLiveVideoTelemetry | null = null;
+    const engine = new GoogleLiveVideoEngine((info) => {
+      latestTelemetry = info;
+    });
+
+    // Simulate React 19 <StrictMode> initial mount -> unmount dispose() -> remount attach()
+    engine.attach(null, fakeVideo);
+    engine.dispose();
+    engine.attach(null, fakeVideo);
+    engine.reset();
+    engine.prepareForPlayback();
+
+    expect(fakeVideo.muted).toBe(false);
+
+    // Push Chunk #0 init segment + Chunk #1 media fragment, then fire decoded loadeddata
+    engine.pushVideoChunk('video/mp4; codecs="avc1.42C01F, mp4a.40.2"', 'SGVsbG8=');
+    expect(fakeVideo.src).toBe('blob:fake-mse-url');
+    expect(sourceOpenHandler).not.toBeNull();
+    sourceOpenHandler!();
+
+    engine.pushVideoChunk('video/mp4; codecs="avc1.42C01F, mp4a.40.2"', 'V29ybGQ=');
+    listeners.get('loadeddata')?.();
+
+    expect(observedMode).toBe('segments');
+    expect(appendedChunks).toHaveLength(2);
+    expect(latestTelemetry).not.toBeNull();
+    expect(latestTelemetry!.hasVideo).toBe(true);
+    expect(latestTelemetry!.mode).toBe('mse-video');
+    expect(latestTelemetry!.framesRendered).toBe(2);
+    expect(latestTelemetry!.error).toBeNull();
   });
 });
