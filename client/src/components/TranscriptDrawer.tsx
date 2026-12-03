@@ -1,5 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
+import {
+  CONVERSATION_SUGGESTIONS,
+  type ConversationSuggestion,
+} from '../utils/sessionUiState';
 
 export interface TranscriptItem {
   id: string;
@@ -15,14 +19,9 @@ interface TranscriptDrawerProps {
   items: TranscriptItem[];
   personaName: string;
   sessionActive: boolean;
-  onSendSuggestedPrompt: (prompt: string) => void;
+  connecting?: boolean;
+  onSendSuggestedPrompt: (suggestion: ConversationSuggestion) => void;
 }
-
-const SUGGESTED_PROMPTS = [
-  'What are you building for Neon Christmas right now?',
-  'Tell me about your Enterprise AI GTM role at Google Cloud in SoCal.',
-  'How did your past roles at AWS and Deloitte shape your AI work?',
-];
 
 export function TranscriptDrawer({
   open,
@@ -30,6 +29,7 @@ export function TranscriptDrawer({
   items,
   personaName,
   sessionActive,
+  connecting = false,
   onSendSuggestedPrompt,
 }: TranscriptDrawerProps) {
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
@@ -77,20 +77,20 @@ export function TranscriptDrawer({
               </div>
 
               <div className="prompt-suggestions">
-                {SUGGESTED_PROMPTS.map((prompt) => (
+                {CONVERSATION_SUGGESTIONS.map((item) => (
                   <button
-                    key={prompt}
+                    key={item.id}
                     type="button"
                     className="prompt-pill"
-                    disabled={!sessionActive}
-                    onClick={() => onSendSuggestedPrompt(prompt)}
+                    disabled={connecting}
+                    onClick={() => onSendSuggestedPrompt(item)}
                     title={
                       sessionActive
                         ? 'Send directly to live Gemini session'
-                        : 'Start a live conversation first'
+                        : 'Start live conversation and ask this question'
                     }
                   >
-                    “{prompt}”
+                    “{item.prompt}”
                   </button>
                 ))}
               </div>

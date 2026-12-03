@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { buildLiveWebSocketUrl } from '../api/liveSession';
 import type { TranscriptItem } from '../components/TranscriptDrawer';
 import {
+  CONVERSATION_SUGGESTIONS,
+  decideSuggestionClickAction,
   DEFAULT_USE_VOICE_SAMPLE,
   formatHeaderSubtitle,
   formatVoiceFooterLabel,
@@ -12,6 +14,7 @@ import {
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
+  takePendingPrompt,
   upsertTranscriptItem,
 } from './sessionUiState';
 
@@ -185,5 +188,43 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner,
     expect(shouldRenderVoiceRecordPage('/', false)).toBe(false);
     expect(shouldRenderVoiceRecordPage('/record', true)).toBe(false);
     expect(shouldRenderVoiceRecordPage('/record/', true)).toBe(false);
+  });
+
+  it('defines 4 grounded suggestion pills and handles active, standby-queue, and connecting clicks cleanly', () => {
+    expect(CONVERSATION_SUGGESTIONS).toHaveLength(4);
+    expect(CONVERSATION_SUGGESTIONS.map((s) => s.label)).toEqual([
+      'Ask about Neon Christmas',
+      'What I do for work',
+      'How this avatar works',
+      'My background',
+    ]);
+
+    const firstPrompt = CONVERSATION_SUGGESTIONS[0]!.prompt;
+
+    // Active session sends immediately
+    expect(decideSuggestionClickAction(firstPrompt, true, 'listening')).toEqual({
+      action: 'send-now',
+      prompt: firstPrompt,
+    });
+
+    // Standby starts conversation and queues prompt for session.ready
+    expect(decideSuggestionClickAction(firstPrompt, false, 'idle')).toEqual({
+      action: 'start-and-queue',
+      prompt: firstPrompt,
+    });
+
+    // While connecting, clicks are ignored to avoid duplicate connects
+    expect(decideSuggestionClickAction(firstPrompt, true, 'connecting')).toEqual({
+      action: 'ignore',
+    });
+    expect(decideSuggestionClickAction(firstPrompt, false, 'connecting')).toEqual({
+      action: 'ignore',
+    });
+
+    // Consuming a pending prompt returns it once and clears the ref
+    const pendingRef: { current: string | null } = { current: `  ${firstPrompt}  ` };
+    expect(takePendingPrompt(pendingRef)).toBe(firstPrompt);
+    expect(pendingRef.current).toBeNull();
+    expect(takePendingPrompt(pendingRef)).toBeNull();
   });
 });

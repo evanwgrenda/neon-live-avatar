@@ -44,6 +44,8 @@ import {
 import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { TranscriptDrawer, type TranscriptItem } from './components/TranscriptDrawer';
 import {
+  CONVERSATION_SUGGESTIONS,
+  decideSuggestionClickAction,
   DEFAULT_USE_VOICE_SAMPLE,
   formatHeaderSubtitle,
   formatVoiceFooterLabel,
@@ -54,7 +56,9 @@ import {
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
+  takePendingPrompt,
   upsertTranscriptItem,
+  type ConversationSuggestion,
   type ErrorBannerState,
 } from './utils/sessionUiState';
 import { trackNeonEvent } from './utils/telemetry';
@@ -139,6 +143,7 @@ export function App() {
   const wsRef = useRef<LiveSessionClient | null>(null);
   const initializedDefaultsRef = useRef<boolean>(false);
   const activeSessionEngineRef = useRef<AvatarEngine>('local-webgl');
+  const pendingPromptRef = useRef<string | null>(null);
 
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   if (!audioEngineRef.current) {
@@ -308,7 +313,7 @@ export function App() {
     (msg: ServerMessage) => {
       const engine = audioEngineRef.current;
       switch (msg.type) {
-        case 'session.ready':
+        case 'session.ready': {
           setActiveModel(msg.model);
           setActiveVoiceMode(msg.voiceMode);
           if (msg.googleAvatarMode) setGoogleAvatarMode(msg.googleAvatarMode);
@@ -317,7 +322,12 @@ export function App() {
           setSessionState('listening');
           setErrorBanner(null);
           setGoogleErrorMessage(null);
+          const queuedPrompt = takePendingPrompt(pendingPromptRef);
+          if (queuedPrompt) {
+            wsRef.current?.sendTextTurn(queuedPrompt);
+          }
           break;
+        }
 
         case 'state':
           setSessionState(msg.state);
@@ -382,6 +392,7 @@ export function App() {
             setGoogleErrorMessage(msg.message);
           }
           if (isFatalSessionErrorCode(msg.code)) {
+            pendingPromptRef.current = null;
             setSessionActive(false);
             void anamEngineRef.current?.disconnect();
             setAnamConnectionState('idle');
@@ -397,6 +408,7 @@ export function App() {
 
   const stopConversation = useCallback(() => {
     trackNeonEvent('stop_conversation', activeModel ?? 'live');
+    pendingPromptRef.current = null;
     wsRef.current?.disconnect(true);
     wsRef.current = null;
     void anamEngineRef.current?.disconnect();
@@ -451,6 +463,7 @@ export function App() {
     try {
       await engine.ensureAudioGraph();
     } catch (err) {
+      pendingPromptRef.current = null;
       setErrorBanner({
         code: 'AUDIO_INIT_ERROR',
         message: err instanceof Error ? err.message : 'Unable to initialize Web Audio playback.',
@@ -468,6 +481,7 @@ export function App() {
         });
         engine.setSpeakerMuted(true);
       } catch (err) {
+        pendingPromptRef.current = null;
         engine.setSpeakerMuted(false);
         const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
         const message =
@@ -517,6 +531,7 @@ export function App() {
         setErrorBanner({ code: 'WS_ERROR', message });
       },
       onClose: () => {
+        pendingPromptRef.current = null;
         void anamEngineRef.current?.disconnect();
         setAnamConnectionState('idle');
         googleVideoEngineRef.current?.reset();
@@ -602,6 +617,27 @@ export function App() {
       }
     },
     [sessionActive],
+  );
+
+  const handleSuggestionClick = useCallback(
+    (suggestion: ConversationSuggestion) => {
+      const decision = decideSuggestionClickAction(
+        suggestion.prompt,
+        sessionActive,
+        sessionState,
+      );
+      if (decision.action === 'ignore') return;
+
+      trackNeonEvent('suggestion_click', suggestion.label);
+      if (decision.action === 'send-now') {
+        handleSendTextTurn(decision.prompt);
+        return;
+      }
+
+      pendingPromptRef.current = decision.prompt;
+      void startConversation();
+    },
+    [handleSendTextTurn, sessionActive, sessionState, startConversation],
   );
 
   const handleTextFormSubmit = (e: FormEvent) => {
@@ -888,6 +924,35 @@ export function App() {
             </form>
           )}
 
+          {/* Subtle Warm-Amber Suggestion Pills (active or standby auto-start) */}
+          <div
+            className="suggestion-chips-row"
+            role="group"
+            aria-label="Suggested conversation topics"
+            data-testid="suggestion-chips"
+          >
+            {CONVERSATION_SUGGESTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="suggestion-chip"
+                disabled={sessionState === 'connecting'}
+                onClick={() => handleSuggestionClick(item)}
+                title={
+                  sessionActive
+                    ? `Ask: "${item.prompt}"`
+                    : `Start conversation and ask: "${item.prompt}"`
+                }
+                data-testid={`suggestion-chip-${item.id}`}
+              >
+                <span className="suggestion-spark" aria-hidden="true">
+                  {sessionActive ? '✦' : '✧'}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+
           {/* Real-Time Audio-Sync & AEC Metering Readout */}
           <div className="meters-row" data-testid="audio-sync-telemetry">
             <div className="meter-item" title="Live Web Audio AnalyserNode output RMS">
@@ -1038,8 +1103,9 @@ export function App() {
         items={transcript}
         personaName={persona?.name ?? 'Evan'}
         sessionActive={sessionActive}
-        onSendSuggestedPrompt={(prompt) => {
-          handleSendTextTurn(prompt);
+        connecting={sessionState === 'connecting'}
+        onSendSuggestedPrompt={(suggestion) => {
+          handleSuggestionClick(suggestion);
         }}
       />
     </div>

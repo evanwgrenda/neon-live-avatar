@@ -1,8 +1,72 @@
-import type { AvatarEngine, VoiceMode } from '../../../shared/protocol';
+import type { AvatarEngine, SessionState, VoiceMode } from '../../../shared/protocol';
 import { formatAvatarEngineShortTag } from '../avatar/engines/engineState';
 import type { TranscriptItem } from '../components/TranscriptDrawer';
 
 export const DEFAULT_USE_VOICE_SAMPLE = true;
+
+export interface ConversationSuggestion {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export const CONVERSATION_SUGGESTIONS: readonly ConversationSuggestion[] = [
+  {
+    id: 'neon-christmas',
+    label: 'Ask about Neon Christmas',
+    prompt: "Tell me more about Neon Christmas and what you're building.",
+  },
+  {
+    id: 'work',
+    label: 'What I do for work',
+    prompt: 'What do you do for work at Google?',
+  },
+  {
+    id: 'avatar-tech',
+    label: 'How this avatar works',
+    prompt: 'How did you build this talking-head avatar?',
+  },
+  {
+    id: 'background',
+    label: 'My background',
+    prompt: 'Tell me a bit about your background before Google.',
+  },
+] as const;
+
+export type SuggestionClickAction =
+  | { action: 'ignore' }
+  | { action: 'send-now'; prompt: string }
+  | { action: 'start-and-queue'; prompt: string };
+
+/**
+ * Determines how clicking a stage/drawer suggestion pill behaves across active & standby states:
+ * - While `connecting`, ignores clicks to prevent double-connect or premature sends.
+ * - While active, immediately sends the prompt on the live session.
+ * - While standby, starts the conversation and queues the prompt for `session.ready`.
+ */
+export function decideSuggestionClickAction(
+  prompt: string,
+  sessionActive: boolean,
+  sessionState: SessionState,
+): SuggestionClickAction {
+  const trimmed = prompt.trim();
+  if (!trimmed || sessionState === 'connecting') {
+    return { action: 'ignore' };
+  }
+  if (sessionActive) {
+    return { action: 'send-now', prompt: trimmed };
+  }
+  return { action: 'start-and-queue', prompt: trimmed };
+}
+
+/**
+ * Atomically consumes and clears a queued standby suggestion prompt once `session.ready` fires.
+ */
+export function takePendingPrompt(ref: { current: string | null }): string | null {
+  const queued = ref.current?.trim() || null;
+  ref.current = null;
+  return queued;
+}
 
 export const KNOWN_PRESET_VOICES = [
   'Charon',

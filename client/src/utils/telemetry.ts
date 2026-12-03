@@ -12,7 +12,8 @@ export type NeonTelemetryEvent =
   | 'interrupt'
   | 'switch_avatar_engine'
   | 'record_voice_sample'
-  | 'record_consent_clip';
+  | 'record_consent_clip'
+  | 'suggestion_click';
 
 export function trackNeonEvent(event: NeonTelemetryEvent, label?: string): void {
   try {
