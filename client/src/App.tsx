@@ -52,6 +52,7 @@ import {
   getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
+  resolveServerSessionState,
   sanitizePresetVoiceId,
   shouldAutoGreetOnStart,
   shouldRenderVoiceRecordPage,
@@ -141,6 +142,8 @@ export function App() {
   const [textDraft, setTextDraft] = useState<string>('');
 
   const interruptTimerRef = useRef<number | null>(null);
+  const anamTailTimerRef = useRef<number | null>(null);
+  const anamTailActiveRef = useRef<boolean>(false);
   const wsRef = useRef<LiveSessionClient | null>(null);
   const initializedDefaultsRef = useRef<boolean>(false);
   const activeSessionEngineRef = useRef<AvatarEngine>('local-webgl');
@@ -148,6 +151,29 @@ export function App() {
   const pendingAnamPcmRef = useRef<ArrayBuffer[]>([]);
   const pendingAnamTurnCompleteRef = useRef<boolean>(false);
   const sessionStartEpochRef = useRef<number>(0);
+
+  const clearAnamTailHold = useCallback(() => {
+    anamTailActiveRef.current = false;
+    if (anamTailTimerRef.current !== null) {
+      window.clearTimeout(anamTailTimerRef.current);
+      anamTailTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAnamTailHold = useCallback(
+    (holdMs = 550) => {
+      clearAnamTailHold();
+      anamTailActiveRef.current = true;
+      anamTailTimerRef.current = window.setTimeout(() => {
+        anamTailActiveRef.current = false;
+        anamTailTimerRef.current = null;
+        if (!audioEngineRef.current?.getPlaybackTelemetry().playing) {
+          setSessionState((prev) => (prev === 'speaking' ? 'listening' : prev));
+        }
+      }, holdMs);
+    },
+    [clearAnamTailHold],
+  );
 
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   if (!audioEngineRef.current) {
@@ -159,7 +185,13 @@ export function App() {
         setMicTelemetry(metrics);
       },
       onPlaybackDrained: () => {
-        setSessionState((prev) => (prev === 'speaking' ? 'listening' : prev));
+        if (activeSessionEngineRef.current === 'anam' && anamEngineRef.current?.isStreaming()) {
+          scheduleAnamTailHold(550);
+          return;
+        }
+        if (!anamTailActiveRef.current) {
+          setSessionState((prev) => (prev === 'speaking' ? 'listening' : prev));
+        }
       },
     });
   }
@@ -284,12 +316,13 @@ export function App() {
       if (interruptTimerRef.current !== null) {
         window.clearTimeout(interruptTimerRef.current);
       }
+      clearAnamTailHold();
       wsRef.current?.disconnect(true);
       void anam?.disconnect();
       googleVideo?.dispose();
       void engine?.dispose();
     };
-  }, []);
+  }, [clearAnamTailHold]);
 
   const triggerInterruptFlash = useCallback(() => {
     setInterruptedFlash(true);
@@ -347,7 +380,12 @@ export function App() {
         }
 
         case 'state':
-          setSessionState(msg.state);
+          setSessionState((prev) =>
+            resolveServerSessionState(prev, msg.state, {
+              localPlaybackActive: Boolean(engine?.getPlaybackTelemetry().playing),
+              anamTailActive: anamTailActiveRef.current,
+            }),
+          );
           break;
 
         case 'transcript.input':
@@ -363,6 +401,7 @@ export function App() {
           break;
 
         case 'interrupted': {
+          clearAnamTailHold();
           pendingAnamPcmRef.current = [];
           pendingAnamTurnCompleteRef.current = false;
           const flushMs = engine?.flushPlayback() ?? 0;
@@ -391,6 +430,9 @@ export function App() {
             }
           } else {
             anamEngineRef.current?.endAudioSequence();
+            if (activeSessionEngineRef.current === 'anam') {
+              scheduleAnamTailHold(550);
+            }
           }
           setTranscript((prev) =>
             prev.map((item, idx) =>
@@ -409,6 +451,7 @@ export function App() {
           break;
 
         case 'error':
+          clearAnamTailHold();
           pendingAnamPcmRef.current = [];
           pendingAnamTurnCompleteRef.current = false;
           engine?.flushPlayback();
@@ -430,12 +473,19 @@ export function App() {
           break;
       }
     },
-    [appendOrUpdateTranscript, appendSystemTranscript, triggerInterruptFlash],
+    [
+      appendOrUpdateTranscript,
+      appendSystemTranscript,
+      clearAnamTailHold,
+      scheduleAnamTailHold,
+      triggerInterruptFlash,
+    ],
   );
 
   const stopConversation = useCallback(() => {
     trackNeonEvent('stop_conversation', activeModel ?? 'live');
     sessionStartEpochRef.current += 1;
+    clearAnamTailHold();
     pendingPromptRef.current = null;
     pendingAnamPcmRef.current = [];
     pendingAnamTurnCompleteRef.current = false;
@@ -452,7 +502,7 @@ export function App() {
     setSessionState('idle');
     setInterruptedFlash(false);
     setMicMuted(false);
-  }, [activeModel]);
+  }, [activeModel, clearAnamTailHold]);
 
   const handleSelectAvatarEngine = useCallback(
     (nextEngine: AvatarEngine) => {
@@ -599,6 +649,7 @@ export function App() {
     const client = new LiveSessionClient({
       onServerMessage: handleServerMessage,
       onAudioChunk: (pcm24k, receivedAtMs) => {
+        clearAnamTailHold();
         if (activeSessionEngineRef.current === 'anam') {
           if (anamEngineRef.current?.isStreaming()) {
             anamEngineRef.current.pushAudioChunk(pcm24k);
@@ -613,6 +664,7 @@ export function App() {
         setErrorBanner({ code: 'WS_ERROR', message });
       },
       onClose: () => {
+        clearAnamTailHold();
         pendingPromptRef.current = null;
         pendingAnamPcmRef.current = [];
         pendingAnamTurnCompleteRef.current = false;
@@ -651,6 +703,7 @@ export function App() {
     await Promise.all([anamConnectPromise, micPromise]);
   }, [
     anamAvatarIdOverride,
+    clearAnamTailHold,
     echoGuard,
     googleAvatarMode,
     googleAvatarName,
@@ -666,6 +719,7 @@ export function App() {
 
   const handleManualInterrupt = useCallback(() => {
     if (!sessionActive) return;
+    clearAnamTailHold();
     pendingAnamPcmRef.current = [];
     pendingAnamTurnCompleteRef.current = false;
     const flushMs = audioEngineRef.current?.flushPlayback() ?? 0;
@@ -678,7 +732,7 @@ export function App() {
     setSessionState('listening');
     triggerInterruptFlash();
     trackNeonEvent('interrupt', 'manual');
-  }, [sessionActive, triggerInterruptFlash]);
+  }, [clearAnamTailHold, sessionActive, triggerInterruptFlash]);
 
   const handleToggleMute = useCallback(() => {
     setMicMuted((prev) => {

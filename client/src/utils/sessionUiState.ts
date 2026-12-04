@@ -208,9 +208,37 @@ export function formatVoiceFooterLabel(
   return { label: opts.selectedVoiceId, lit: false };
 }
 
+export interface PlaybackAlignmentState {
+  localPlaybackActive: boolean;
+  anamTailActive: boolean;
+}
+
+/**
+ * Aligns server-driven session state transitions with actual client audio playback.
+ * When the server finishes sending PCM and emits `state: 'listening'`, holds the UI
+ * in `'speaking'` while local Web Audio or Anam WebRTC's audio tail is still playing
+ * so the stage indicator never flips prematurely mid-sentence.
+ */
+export function resolveServerSessionState(
+  currentState: SessionState,
+  nextServerState: SessionState,
+  playback: PlaybackAlignmentState,
+): SessionState {
+  if (
+    currentState === 'speaking' &&
+    nextServerState === 'listening' &&
+    (playback.localPlaybackActive || playback.anamTailActive)
+  ) {
+    return 'speaking';
+  }
+  return nextServerState;
+}
+
+const ATTACH_WITHOUT_SPACE_RE = /^(?:[,.;:!?%)\]}]|'(?:s|m|re|ve|ll|d|t)\b|n't\b)/i;
+
 /**
  * Merges streaming transcript chunks into the last unfinished entry for the same role
- * and deduplicates identical consecutive finalized entries.
+ * with natural punctuation & contraction spacing, and deduplicates identical finalized entries.
  */
 export function upsertTranscriptItem(
   prev: TranscriptItem[],
@@ -225,11 +253,18 @@ export function upsertTranscriptItem(
 
   const last = prev[prev.length - 1];
   if (last && last.role === role && !last.finished) {
-    const combined = clean
-      ? clean.startsWith(last.text)
-        ? clean
-        : `${last.text}${last.text && !last.text.endsWith(' ') && !clean.startsWith(' ') ? ' ' : ''}${clean}`
-      : last.text;
+    let combined = last.text;
+    if (clean) {
+      if (clean.startsWith(last.text)) {
+        combined = clean;
+      } else {
+        const needsSpace =
+          Boolean(last.text) &&
+          !/[\s([{"'—-]$/.test(last.text) &&
+          !ATTACH_WITHOUT_SPACE_RE.test(clean);
+        combined = `${last.text}${needsSpace ? ' ' : ''}${clean}`;
+      }
+    }
     const next = [...prev];
     next[next.length - 1] = {
       ...last,

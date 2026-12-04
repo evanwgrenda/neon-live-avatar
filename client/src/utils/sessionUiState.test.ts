@@ -10,6 +10,7 @@ import {
   getVisitorModeUiPolicy,
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
+  resolveServerSessionState,
   sanitizePresetVoiceId,
   shouldAutoGreetOnStart,
   shouldRenderVoiceRecordPage,
@@ -233,5 +234,41 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner,
     expect(shouldAutoGreetOnStart(undefined)).toBe(true);
     expect(shouldAutoGreetOnStart('   ')).toBe(true);
     expect(shouldAutoGreetOnStart(firstPrompt)).toBe(false);
+  });
+
+  it('aligns server turn state with active audio playback and merges streamed subword punctuation cleanly', () => {
+    // Hold 'speaking' while local Web Audio OR Anam WebRTC tail is still playing
+    expect(
+      resolveServerSessionState('speaking', 'listening', {
+        localPlaybackActive: true,
+        anamTailActive: false,
+      }),
+    ).toBe('speaking');
+    expect(
+      resolveServerSessionState('speaking', 'listening', {
+        localPlaybackActive: false,
+        anamTailActive: true,
+      }),
+    ).toBe('speaking');
+    expect(
+      resolveServerSessionState('speaking', 'listening', {
+        localPlaybackActive: false,
+        anamTailActive: false,
+      }),
+    ).toBe('listening');
+    expect(
+      resolveServerSessionState('speaking', 'thinking', {
+        localPlaybackActive: true,
+        anamTailActive: false,
+      }),
+    ).toBe('thinking');
+
+    // Merge streamed punctuation & contractions without stray spaces
+    const nextMeta = makeMetaFactory();
+    let list: TranscriptItem[] = [];
+    for (const [idx, delta] of ['Hey', ',', ' I', "'m", ' Evan', '!'].entries()) {
+      list = upsertTranscriptItem(list, 'assistant', delta, idx === 5, nextMeta);
+    }
+    expect(list[0]?.text).toBe("Hey, I'm Evan!");
   });
 });
