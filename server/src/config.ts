@@ -203,23 +203,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   const parsedSilence = Number.parseInt(env.VAD_SILENCE_DURATION_MS ?? '', 10);
   const vadSilenceDurationMs =
-    Number.isFinite(parsedSilence) && parsedSilence >= 100 ? parsedSilence : 500;
+    Number.isFinite(parsedSilence) && parsedSilence >= 100 ? parsedSilence : 720;
 
   const parsedPrefix = Number.parseInt(env.VAD_PREFIX_PADDING_MS ?? '', 10);
   const vadPrefixPaddingMs =
-    Number.isFinite(parsedPrefix) && parsedPrefix >= 0 ? parsedPrefix : 40;
+    Number.isFinite(parsedPrefix) && parsedPrefix >= 0 ? parsedPrefix : 140;
 
   const uploadsDir = resolveOptionalPath(env.UPLOADS_DIR, UPLOADS_DIR);
   fs.mkdirSync(uploadsDir, { recursive: true });
 
   const startSensitivity =
-    env.VAD_START_SENSITIVITY === 'START_SENSITIVITY_LOW'
-      ? 'START_SENSITIVITY_LOW'
-      : 'START_SENSITIVITY_HIGH';
+    env.VAD_START_SENSITIVITY === 'START_SENSITIVITY_HIGH'
+      ? 'START_SENSITIVITY_HIGH'
+      : 'START_SENSITIVITY_LOW';
   const endSensitivity =
-    env.VAD_END_SENSITIVITY === 'END_SENSITIVITY_LOW'
-      ? 'END_SENSITIVITY_LOW'
-      : 'END_SENSITIVITY_HIGH';
+    env.VAD_END_SENSITIVITY === 'END_SENSITIVITY_HIGH'
+      ? 'END_SENSITIVITY_HIGH'
+      : 'END_SENSITIVITY_LOW';
 
   const gcpSecretManagerEnabled = parseBooleanFlag(env.GCP_SECRET_MANAGER_ENABLED, true);
   const googleLiveAvatarUseVertex = parseBooleanFlag(env.GOOGLE_LIVE_AVATAR_USE_VERTEX, true);
