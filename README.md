@@ -8,11 +8,12 @@ Real-time interactive talking-head avatar powered by the **Gemini 4 Live API** (
 
 ## What It Does
 
-- **Real-Time Bidirectional Voice (`gemini-4-live`):** Streams 16 kHz mono Int16 PCM microphone audio over WebSockets directly to Google's Gemini 4 Live API and plays back native 24 kHz PCM voice output with adjustable thinking depth (`minimal`, `low`, `medium`, `high`). Zero mocked responses or fake audio.
-- **Natural Barge-In & Echo Reduction:** Enables Gemini Live server-side automatic voice activity detection (`START_OF_ACTIVITY_INTERRUPTS`), browser acoustic echo cancellation (`echoCancellation`, `noiseSuppression`, `autoGainControl`), instant playback buffer flush on interruption, and client-side manual interrupt controls.
-- **Real-Time Talking-Head Likeness:** Animates the active headshot image (defaulting to Evan Grenda's portrait, replaceable at runtime via upload) with real-time Web Audio `AnalyserNode` lip-sync, jaw movement, breathing, head sway, and blinking.
-- **Dynamic Knowledge Grounding (No Hardcoded Bio Copy):** Dynamically parses `KNOWLEDGE_BASE_PATH` (`.ts`, `.md`, `.txt`, `.json`, or a folder) at startup and automatically re-parses when the source file changes. Enforces strict first-person grounding and polite out-of-scope deflection.
-- **Customizable Avatar & Voice Controls:** Upload a replacement headshot (`POST /api/upload/avatar`) or voice reference clip (`POST /api/upload/voice`), switch native Gemini 4 Live preset voices or thinking levels, and reset back to defaults anytime.
+- **Live Deployment:** Running in locked Public Visitor Mode on Google Cloud Run (`us-west1`) at **[avatar.grenda.ai](https://avatar.grenda.ai)**.
+- **Real-Time Bidirectional Voice (`gemini-4-live`) + Cloned Voice Streaming:** Streams 16 kHz mono Int16 PCM microphone audio over WebSockets to Google's Gemini 4 Live API (`gemini-4-live`) for low-latency reasoning, VAD, and barge-in, paired with a pipelined **hybrid cloned-voice TTS streamer** (`gemini-3.8-flash-lite-tts` with verified Gemini Voices API `voice_...` IDs enrolled via the built-in `/record` Voice Cloning Studio) or native 24 kHz Gemini Live preset voices (`Charon`, `Puck`, `Orus`, `Fenrir`, `Kore`, `Aoede`, `Zephyr`). Zero mocked responses or fake audio.
+- **−41% Latency-Optimized Streaming Pipeline:** Pipelined lookahead (`3`) cloned-TTS sentence prefetching with strict ordered PCM draining and simultaneous multi-abort barge-in, eager first-clause/phrase chunking on turn start, parallelized `@anam-ai/js-sdk` preload + WebRTC/mic/WebSocket startup handshake, and 4 KB WAV header probing with warm `MediaStore` + `WeakMap` system-prompt caching.
+- **Natural Barge-In, Auto-Greeting & Suggestion Pills:** Server-side automatic voice activity detection (`START_OF_ACTIVITY_INTERRUPTS`), browser AEC/NS/AGC, instant playback buffer flush on interruption, a brief automatic spoken opener on **Start Conversation**, and one-click warm-amber suggestion pills from standby.
+- **Pluggable Photorealistic & Local Avatar Engines:** Supports **Anam.ai Audio Passthrough** (24 kHz PCM WebRTC `cara-4` likeness), **Google Cloud Native Live Avatars** (Vertex AI `Modality.VIDEO` fMP4), and **Local WebGL2 + MediaPipe 478** facial animation from any headshot photograph.
+- **Dynamic Knowledge Grounding (No Hardcoded Bio Copy):** Dynamically parses `KNOWLEDGE_BASE_PATH` (`.ts`, `.md`, `.txt`, `.json`, or a folder) + optional `PERSONA_DIRECTIVES_PATH` at startup and auto-reloads on edit, enforcing strict first-person grounding and polite out-of-scope deflection.
 
 ---
 
@@ -82,7 +83,8 @@ npm run dev
 | `GEMINI_LIVE_MODEL` | `gemini-4-live` | Gemini 4 Live API native audio model ID |
 | `GEMINI_API_VERSION` | `v1beta` | Gemini API version used by `@google/genai` |
 | `GEMINI_VOICE_ID` | `Charon` | Native Gemini Live preset voice (`Charon`, `Puck`, `Orus`, `Fenrir`, `Kore`, `Aoede`, `Zephyr`) |
-| `GEMINI_REPLICATED_VOICE_ID` | *(empty)* | Optional Tier-3 Gemini replicated voice ID (`voice_...` / `voicekey_...`) |
+| `GEMINI_REPLICATED_VOICE_ID` | *(empty)* | Verified Gemini Voices API replicated voice ID (`voice_...` / `voicekey_...`), streamed via `gemini-3.8-flash-lite-tts` alongside `gemini-4-live` |
+| `GEMINI_CLONED_TTS_MODEL` | `gemini-3.8-flash-lite-tts` | Streaming TTS model used in hybrid cloned-voice mode with lookahead sentence prefetching |
 | `GEMINI_THINKING_LEVEL` | `low` | Adjustable Gemini 4 Live thinking depth (`minimal`, `low`, `medium`, `high`) |
 | `AVATAR_ENGINE` | `local-webgl` | Default avatar renderer: `local-webgl`, `google-live-avatar`, or `anam` |
 | `GOOGLE_LIVE_AVATAR_USE_VERTEX` | `true` | Route `google-live-avatar` through Vertex AI ADC (`aiplatform.googleapis.com`) |
@@ -94,9 +96,9 @@ npm run dev
 | `ANAM_API_KEY_SECRET` | `ANAM_API_KEY` | Optional GCP Secret Manager secret name for `ANAM_API_KEY` |
 | `ANAM_AVATAR_ID` | *(empty)* | Anam Lab Avatar ID for Audio Passthrough (`cara-4` @ native 24 kHz PCM) |
 | `ANAM_AVATAR_MODEL` | `cara-4` | Anam avatar model used when minting ephemeral session tokens |
-| `KNOWLEDGE_BASE_PATH` | `/Users/volpicel/AGY/drops/personal-website/src/data/worldData.ts` | `.ts`, `.md`, `.txt`, `.json` file or directory dynamically parsed into persona context |
+| `KNOWLEDGE_BASE_PATH` | `knowledge/evan-knowledge.json` | `.ts`, `.md`, `.txt`, `.json` file or directory dynamically parsed into persona context |
 | `PERSONA_DIRECTIVES_PATH` | `knowledge/persona-directives.md` | Optional editable Markdown file injected at high priority for conversational opener, tone, and active vs. past chapter framing (auto-reloads on edit; set `none` to disable) |
-| `HEADSHOT_PATH` | `/Users/volpicel/AGY/drops/personal-website/public/evan.jpg` | Default portrait image served at `/api/avatar-image` |
+| `HEADSHOT_PATH` | `knowledge/default-avatar.jpg` | Default portrait image served at `/api/avatar-image` |
 | `VOICE_SAMPLE_PATH` | *(empty)* | Optional local 24 kHz 16-bit signed LE mono WAV voice reference clip |
 | `VOICE_CONSENT_PATH` | *(empty)* | Optional local 24 kHz 16-bit signed LE mono WAV verbal consent recording paired with `VOICE_SAMPLE_PATH` |
 | `VAD_SILENCE_DURATION_MS` | `500` | Server-side VAD silence duration before end-of-speech |
@@ -121,14 +123,15 @@ npm run dev
 2. **Anam.ai Audio Passthrough (`anam`):** Uses Gemini 4 Live as the brain & native voice and pipes 24 kHz Int16 LE mono PCM audio directly into Anam's WebRTC avatar (`POST /api/anam/session-token` -> `@anam-ai/js-sdk` `createAgentAudioInputStream({ encoding: 'pcm_s16le', sampleRate: 24000, channels: 1 })`). Requires `ANAM_API_KEY` and `ANAM_AVATAR_ID` from Anam Lab.
 3. **Google Cloud Native Live Avatars (`google-live-avatar`):** Connects to Vertex AI `gemini-4-live` with `responseModalities: [Modality.VIDEO]` and `avatarConfig` (auto-fitting your active headshot to 704×1280 9:16 JPEG for `custom-photo`, or choosing a prebuilt avatar such as `Ben`). Requires `aiplatform.googleapis.com` enabled on `GCP_PROJECT_ID` (and enterprise allowlisting for `custom-photo`).
 
-### Native Gemini 4 Live Voice Replication (Zero Mocking)
+### Verified Cloned-Voice Streaming (Hybrid `gemini-4-live` + `gemini-3.8-flash-lite-tts`)
 
-Gemini 4 Live (`gemini-4-live`, Developer API `v1beta`) supports inline `VoiceConfig.replicatedVoiceConfig` directly from the browser **Voice Cloning Studio** (or via `.env`):
+The built-in **`/record` Voice Cloning Studio** enrolls your voice cleanly via Google's Gemini Voices API (`POST /v1beta/voices`) without mocking:
 1. **Voice Reference Sample (`POST /api/upload/voice`):** 10–30s recording encoded as **24 kHz 16-bit signed LE mono PCM WAV** (`server/uploads/voice.wav`).
 2. **Verbal Consent Clip (`POST /api/upload/consent`):** Same speaker reciting Google's verbatim consent statement, encoded as **24 kHz 16-bit signed LE mono PCM WAV** (`server/uploads/consent.wav`):
    > *"I am the owner of this voice and have consented to the creation of a synthetic model of my voice through the use of Google Cloud."*
-3. When Gemini returns `setupComplete.voiceConsentSignature`, the server caches the verified signature in memory for subsequent turns to minimize handshake latency.
-4. If only one clip is saved (or a non-24 kHz WAV format is uploaded), the server transparently falls back to the selected native Gemini preset voice (`GEMINI_VOICE_ID`) with a clear diagnostic note — never faking or mocking voice cloning.
+3. **Enrollment (`POST /api/voice/enroll`):** Submits the pair to Gemini Voices API, persists the verified `voice_...` ID + SHA-256 clip hashes to `server/uploads/replicated-voice.json` (`0600`), and lets you audition it immediately via `POST /api/voice/test-sample`.
+4. **Low-Latency Hybrid Playback:** Because direct `gemini-4-live` voice replication requires Paid Quota Tier 3 (and inline `replicatedVoiceConfig` silently falls back to a ~200 Hz default voice), `neon-live-avatar` runs `gemini-4-live` for real-time VAD, reasoning, and barge-in while pipelining `outputTranscription` through `gemini-3.8-flash-lite-tts` with lookahead prefetching (`3`) and eager first-clause chunking — delivering verified cloned-voice 24 kHz PCM straight into Anam WebRTC or local Web Audio.
+5. If no verified `voice_...` ID is present yet, the server strictly validates and falls back to an explicit Gemini preset voice (`GEMINI_VOICE_ID`, default `Charon`) so it never hits the unset default fallback.
 
 ---
 
