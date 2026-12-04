@@ -9,6 +9,149 @@ const FIRST_UNPUNCTUATED_MIN_PREFIX = 26;
 const MAX_CONCURRENT_TTS_PREFETCH = 3;
 const MAX_GENAI_CLIENT_CACHE = 8;
 
+// 24kHz 16-bit LE mono PCM acoustic seam polishing constants
+const PCM_SAMPLE_RATE = 24000;
+const MIN_POLISH_CHUNK_BYTES = 1920; // 40ms @ 24kHz (leaves tiny synthetic unit-test fixtures untouched)
+const PCM_SILENCE_ABS_THRESHOLD = 180; // ~-45 dBFS
+const MAX_LEAD_SILENCE_SAMPLES = Math.round(PCM_SAMPLE_RATE * 0.015); // 15ms natural onset
+const MAX_TAIL_SILENCE_SAMPLES = Math.round(PCM_SAMPLE_RATE * 0.06); // 60ms natural breath pause
+const EDGE_FADE_SAMPLES = Math.round(PCM_SAMPLE_RATE * 0.004); // 4ms clickless fade ramp
+
+const NON_TERMINAL_ABBREVIATIONS = new Set([
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'prof',
+  'sr',
+  'jr',
+  'st',
+  'vs',
+  'etc',
+  'no',
+  'inc',
+  'ltd',
+  'corp',
+  'dept',
+  'fig',
+  'approx',
+  'est',
+  'jan',
+  'feb',
+  'mar',
+  'apr',
+  'jun',
+  'jul',
+  'aug',
+  'sep',
+  'sept',
+  'oct',
+  'nov',
+  'dec',
+]);
+
+/**
+ * Finds the first true sentence boundary in `text` while skipping non-terminal periods in
+ * abbreviations (`Dr.`, `Mr.`), dotted initialisms (`U.S.`, `e.g.`), domains (`Anam.ai`),
+ * decimals/versions (`3.8`, `v2.0`), and mid-thought ellipses (`Well... honestly`).
+ */
+function findTrueSentenceSplit(text: string): { candidateEnd: number; nextStart: number } | null {
+  const boundaryRe = /([.!?]+)(["”')]*)(\s+|\n+)/g;
+  let match: RegExpExecArray | null = null;
+
+  while ((match = boundaryRe.exec(text)) !== null) {
+    const punct = match[1] ?? '';
+    const candidateEnd = match.index + punct.length + (match[2]?.length ?? 0);
+    const nextStart = match.index + match[0].length;
+    const prefixBeforePunct = text.slice(0, match.index);
+    const afterBoundary = text.slice(nextStart);
+
+    // 1. Skip mid-thought ellipses ("Well... honestly,") when short or followed by lowercase
+    if (punct.length >= 2 && /^\.+$/.test(punct)) {
+      if (candidateEnd < 24 || /^[a-z]/.test(afterBoundary)) {
+        continue;
+      }
+    }
+
+    // 2. For single periods, guard against abbreviations & dotted initialisms
+    if (punct === '.') {
+      if (/(?:^|[\s("'(])(?:[A-Za-z]\.)+[A-Za-z]$/.test(prefixBeforePunct)) {
+        continue;
+      }
+      if (/(?:^|[\s("'(])[A-Z]$/.test(prefixBeforePunct)) {
+        continue;
+      }
+      const wordMatch = /([A-Za-z]+)$/.exec(prefixBeforePunct);
+      if (wordMatch && NON_TERMINAL_ABBREVIATIONS.has(wordMatch[1]!.toLowerCase())) {
+        continue;
+      }
+    }
+
+    return { candidateEnd, nextStart };
+  }
+
+  return null;
+}
+
+/**
+ * Trims excessive leading/trailing dead silence from a 24kHz Int16 LE PCM audio segment
+ * and applies clickless 4ms edge fade ramps around speech onset/offset so concatenated
+ * cloned-TTS sentences flow like one continuous human breath.
+ */
+export function polishTtsSegmentPcm(
+  pcm: Buffer,
+  options?: { trimLeadToZero?: boolean }
+): Buffer {
+  const sampleCount = Math.floor(pcm.length / 2);
+  if (sampleCount < EDGE_FADE_SAMPLES * 2) return pcm;
+
+  let firstActive = -1;
+  for (let i = 0; i < sampleCount; i++) {
+    if (Math.abs(pcm.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+      firstActive = i;
+      break;
+    }
+  }
+  if (firstActive < 0) {
+    const cappedSamples = Math.min(sampleCount, MAX_TAIL_SILENCE_SAMPLES);
+    return Buffer.alloc(cappedSamples * 2, 0);
+  }
+
+  let lastActive = firstActive;
+  for (let i = sampleCount - 1; i >= firstActive; i--) {
+    if (Math.abs(pcm.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+      lastActive = i;
+      break;
+    }
+  }
+
+  const maxLead = options?.trimLeadToZero ? 0 : MAX_LEAD_SILENCE_SAMPLES;
+  const startSample = Math.max(0, firstActive - maxLead);
+  const endSample = Math.min(sampleCount, lastActive + 1 + MAX_TAIL_SILENCE_SAMPLES);
+  const outSamples = endSample - startSample;
+  if (outSamples <= 0) return Buffer.alloc(0);
+
+  const out = Buffer.from(pcm.subarray(startSample * 2, endSample * 2));
+  const speechStartOffset = firstActive - startSample;
+  const speechEndOffset = lastActive - startSample;
+  const speechLen = speechEndOffset - speechStartOffset + 1;
+  const fadeLen = Math.min(EDGE_FADE_SAMPLES, Math.floor(speechLen / 2));
+
+  for (let i = 0; i < fadeLen; i++) {
+    const idx = (speechStartOffset + i) * 2;
+    const sample = Math.round(out.readInt16LE(idx) * (i / fadeLen));
+    out.writeInt16LE(sample, idx);
+  }
+
+  for (let i = 0; i < fadeLen; i++) {
+    const idx = (speechEndOffset - i) * 2;
+    const sample = Math.round(out.readInt16LE(idx) * (i / fadeLen));
+    out.writeInt16LE(sample, idx);
+  }
+
+  return out;
+}
+
 const cachedGenAiClients = new Map<string, GoogleGenAI>();
 
 function getCachedGenAiClient(apiKey: string, apiVersion: string): GoogleGenAI {
@@ -85,11 +228,12 @@ export function extractSpeakableChunks(
   let eager = Boolean(options?.eagerFirstChunk);
 
   while (remaining.length > 0) {
-    // 1. Prefer clear sentence boundary (. ! ? or newline followed by whitespace)
-    const sentenceMatch = /^([\s\S]*?[.!?]+["”')]*)(?:\s+|\n+)([\s\S]*)$/.exec(remaining);
-    if (sentenceMatch) {
-      const candidate = cleanSpeakableText(sentenceMatch[1] ?? '');
-      remaining = sentenceMatch[2] ?? '';
+    // 1. Prefer clear sentence boundary (. ! ? or newline followed by whitespace),
+    // skipping abbreviations (Dr., U.S.), decimals (3.8), domains (Anam.ai), and mid-thought ellipses.
+    const sentenceSplit = findTrueSentenceSplit(remaining);
+    if (sentenceSplit) {
+      const candidate = cleanSpeakableText(remaining.slice(0, sentenceSplit.candidateEnd));
+      remaining = remaining.slice(sentenceSplit.nextStart);
       if (/[a-zA-Z0-9]/.test(candidate)) {
         sentences.push(candidate);
         eager = false;
@@ -275,6 +419,7 @@ export interface ClonedTtsTurnSynthesizerOptions {
 
 interface PrefetchedSentenceTask {
   readonly sentence: string;
+  readonly isFirstInTurn: boolean;
   readonly controller: AbortController;
   readonly chunks: Buffer[];
   chunkReadIndex: number;
@@ -338,11 +483,12 @@ export class ClonedTtsTurnSynthesizer {
     );
   }
 
-  private enqueueSentences(sentences: string[]): void {
+  private enqueueSentences(sentences: string[], firstIsTurnStart: boolean): void {
     if (sentences.length === 0) return;
-    for (const sentence of sentences) {
+    for (let i = 0; i < sentences.length; i++) {
       this.taskQueue.push({
-        sentence,
+        sentence: sentences[i]!,
+        isFirstInTurn: firstIsTurnStart && i === 0,
         controller: new AbortController(),
         chunks: [],
         chunkReadIndex: 0,
@@ -377,6 +523,46 @@ export class ClonedTtsTurnSynthesizer {
 
   private async runPrefetchTask(task: PrefetchedSentenceTask, genId: number): Promise<void> {
     const framingState: PcmFramingState = { strippedHeader: false, oddByte: null };
+    let polishMode = false;
+    let seenSpeech = false;
+    let leadSilenceCarry: Buffer = Buffer.alloc(0);
+    let tailCarry: Buffer = Buffer.alloc(0);
+    const maxLeadBytes = (task.isFirstInTurn ? 0 : MAX_LEAD_SILENCE_SAMPLES) * 2;
+
+    const pushOut = (buf: Buffer): void => {
+      if (buf.length > 0) {
+        task.chunks.push(buf);
+        this.notifyTask(task);
+      }
+    };
+
+    const emitConfirmedAndHoldTail = (working: Buffer): void => {
+      const sampleCount = Math.floor(working.length / 2);
+      let lastActive = -1;
+      for (let i = sampleCount - 1; i >= 0; i--) {
+        if (Math.abs(working.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+          lastActive = i;
+          break;
+        }
+      }
+      if (lastActive < 0) {
+        const capBytes = MAX_TAIL_SILENCE_SAMPLES * 2;
+        tailCarry = working.length > capBytes ? Buffer.from(working.subarray(0, capBytes)) : working;
+        return;
+      }
+
+      const confirmedSamples = Math.max(0, lastActive + 1 - EDGE_FADE_SAMPLES);
+      if (confirmedSamples > 0) {
+        pushOut(working.subarray(0, confirmedSamples * 2));
+      }
+      const heldStart = confirmedSamples * 2;
+      const heldEnd = Math.min(
+        working.length,
+        (lastActive + 1 + MAX_TAIL_SILENCE_SAMPLES) * 2
+      );
+      tailCarry = Buffer.from(working.subarray(heldStart, heldEnd));
+    };
+
     try {
       const stream = this.streamFactory({
         apiKey: this.apiKey,
@@ -392,9 +578,86 @@ export class ClonedTtsTurnSynthesizer {
           break;
         }
         const aligned = stripWavHeaderAndAlignPcm(chunk.data, framingState);
-        if (aligned.length > 0) {
-          task.chunks.push(aligned);
-          this.notifyTask(task);
+        if (aligned.length === 0) continue;
+
+        if (!polishMode && aligned.length < MIN_POLISH_CHUNK_BYTES) {
+          pushOut(aligned);
+          continue;
+        }
+        polishMode = true;
+
+        if (!seenSpeech) {
+          const sampleCount = aligned.length / 2;
+          let firstActive = -1;
+          for (let i = 0; i < sampleCount; i++) {
+            if (Math.abs(aligned.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+              firstActive = i;
+              break;
+            }
+          }
+          if (firstActive < 0) {
+            if (maxLeadBytes > 0) {
+              const combined = Buffer.concat([leadSilenceCarry, aligned]);
+              leadSilenceCarry =
+                combined.length > maxLeadBytes
+                  ? Buffer.from(combined.subarray(combined.length - maxLeadBytes))
+                  : combined;
+            }
+            continue;
+          }
+
+          seenSpeech = true;
+          const prefixLead =
+            maxLeadBytes > 0
+              ? Buffer.concat([leadSilenceCarry, aligned.subarray(0, firstActive * 2)])
+              : Buffer.alloc(0);
+          leadSilenceCarry = Buffer.alloc(0);
+          const trimmedLead =
+            prefixLead.length > maxLeadBytes
+              ? prefixLead.subarray(prefixLead.length - maxLeadBytes)
+              : prefixLead;
+
+          const speechPart = Buffer.from(aligned.subarray(firstActive * 2));
+          const fadeSamples = Math.min(EDGE_FADE_SAMPLES, Math.floor(speechPart.length / 2));
+          for (let i = 0; i < fadeSamples; i++) {
+            const idx = i * 2;
+            const s = Math.round(speechPart.readInt16LE(idx) * (i / fadeSamples));
+            speechPart.writeInt16LE(s, idx);
+          }
+
+          emitConfirmedAndHoldTail(Buffer.concat([trimmedLead, speechPart]));
+        } else {
+          emitConfirmedAndHoldTail(Buffer.concat([tailCarry, aligned]));
+        }
+      }
+
+      if (
+        polishMode &&
+        genId === this.generationId &&
+        !task.controller.signal.aborted &&
+        tailCarry.length > 0
+      ) {
+        const samples = Math.floor(tailCarry.length / 2);
+        let lastActive = -1;
+        for (let i = samples - 1; i >= 0; i--) {
+          if (Math.abs(tailCarry.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+            lastActive = i;
+            break;
+          }
+        }
+        if (lastActive < 0) {
+          const capped = Math.min(samples, MAX_TAIL_SILENCE_SAMPLES);
+          pushOut(tailCarry.subarray(0, capped * 2));
+        } else {
+          const endSample = Math.min(samples, lastActive + 1 + MAX_TAIL_SILENCE_SAMPLES);
+          const finalBuf = Buffer.from(tailCarry.subarray(0, endSample * 2));
+          const fadeSamples = Math.min(EDGE_FADE_SAMPLES, lastActive + 1);
+          for (let i = 0; i < fadeSamples; i++) {
+            const idx = (lastActive - i) * 2;
+            const s = Math.round(finalBuf.readInt16LE(idx) * (i / fadeSamples));
+            finalBuf.writeInt16LE(s, idx);
+          }
+          pushOut(finalBuf);
         }
       }
     } catch (err) {
@@ -417,24 +680,26 @@ export class ClonedTtsTurnSynthesizer {
     if (!delta) return;
     this.liveTurnCompleted = false;
     this.textBuffer += delta;
+    const isTurnStart = !this.enqueuedAnySentenceThisTurn;
     const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, false, {
-      eagerFirstChunk: !this.enqueuedAnySentenceThisTurn,
+      eagerFirstChunk: isTurnStart,
     });
     this.textBuffer = remainder;
     if (sentences.length > 0) {
       this.enqueuedAnySentenceThisTurn = true;
-      this.enqueueSentences(sentences);
+      this.enqueueSentences(sentences, isTurnStart);
     }
   }
 
   markLiveTurnComplete(): void {
+    const isTurnStart = !this.enqueuedAnySentenceThisTurn;
     const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, true);
     this.textBuffer = remainder;
     this.liveTurnCompleted = true;
 
     if (sentences.length > 0) {
       this.enqueuedAnySentenceThisTurn = true;
-      this.enqueueSentences(sentences);
+      this.enqueueSentences(sentences, isTurnStart);
       return;
     }
 

@@ -7,6 +7,7 @@ import type { ServerMessage } from '../../shared/protocol.js';
 import {
   ClonedTtsTurnSynthesizer,
   extractSpeakableChunks,
+  polishTtsSegmentPcm,
   stripWavHeaderAndAlignPcm,
   type ClonedTtsStreamFactory,
   type PcmFramingState,
@@ -560,5 +561,36 @@ describe('Hybrid Cloned TTS Stream (sentence chunker, WAV/PCM framing, barge-in)
     expect(sentEvents.filter((e) => e.type === 'interrupted')).toHaveLength(0);
     expect(sentEvents.some((e) => e.type === 'turn.complete')).toBe(true);
     bridge.stop();
+  });
+
+  it('preserves abbreviations, initialisms, domains, decimals, and ellipses without unnatural mid-token TTS splits and polishes PCM seams', () => {
+    const abbr = extractSpeakableChunks(
+      'Working with Dr. Rivera across the U.S. market on Anam.ai v2.0 today. Next sentence here.',
+      false
+    );
+    expect(abbr.sentences).toEqual([
+      'Working with Dr. Rivera across the U.S. market on Anam.ai v2.0 today.',
+    ]);
+    expect(abbr.remainder).toBe('Next sentence here.');
+
+    const ellipsis = extractSpeakableChunks(
+      'Well... honestly, voice interfaces feel way more natural. Try asking me something.',
+      false
+    );
+    expect(ellipsis.sentences).toEqual([
+      'Well... honestly, voice interfaces feel way more natural.',
+    ]);
+
+    const leadSilence = Buffer.alloc(24000 * 0.18 * 2, 0);
+    const speech = Buffer.alloc(24000 * 0.1 * 2);
+    for (let i = 0; i < speech.length / 2; i++) {
+      speech.writeInt16LE(i % 2 === 0 ? 16000 : -16000, i * 2);
+    }
+    const tailSilence = Buffer.alloc(24000 * 0.2 * 2, 0);
+    const raw = Buffer.concat([leadSilence, speech, tailSilence]);
+    const polished = polishTtsSegmentPcm(raw, { trimLeadToZero: true });
+
+    expect(polished.length).toBeLessThan(9000);
+    expect(Math.abs(polished.readInt16LE(0))).toBe(0);
   });
 });
