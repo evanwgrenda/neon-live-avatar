@@ -164,6 +164,53 @@ export interface BridgeOutputSink {
 
 const VOICE_ACTIVITY_RMS_THRESHOLD = 0.012;
 
+const BACKCHANNEL_TOKENS = new Set([
+  'uh',
+  'um',
+  'hm',
+  'hmm',
+  'hmmm',
+  'mm',
+  'mmm',
+  'mhm',
+  'mmhmm',
+  'mm-hmm',
+  'uh-huh',
+  'uhuh',
+  'yeah',
+  'yea',
+  'yep',
+  'yup',
+  'yes',
+  'right',
+  'ok',
+  'okay',
+  'sure',
+  'cool',
+  'nice',
+  'gotcha',
+  'aha',
+  'oh',
+  'wow',
+]);
+
+/**
+ * Returns true when an incoming ASR fragment is solely a short conversational backchannel
+ * ("uh-huh", "yeah", "mm-hmm", "right", etc.) rather than a substantive barge-in interruption.
+ */
+export function isBackchannelUtterance(text: string): boolean {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[.!?,;:"'()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return true;
+  if (cleaned.length > 18) return false;
+  if (BACKCHANNEL_TOKENS.has(cleaned)) return true;
+  const words = cleaned.split(' ');
+  return words.length <= 2 && words.every((w) => BACKCHANNEL_TOKENS.has(w));
+}
+
 export function computePcm16Rms(pcmChunk: Buffer): number {
   const sampleCount = Math.floor(pcmChunk.length / 2);
   if (sampleCount === 0) return 0;
@@ -734,16 +781,26 @@ export class GeminiLiveBridge {
       const text = inputTx.text ?? '';
       const finished = Boolean(inputTx.finished);
       if (text.length > 0 || finished) {
-        // If user starts speaking while cloned TTS is still draining a previous turn
-        // (after gemini-4-live already sent turnComplete), abort TTS immediately for crisp barge-in.
-        if (text.trim().length > 0 && this.clonedTts?.isActive()) {
+        // Only treat `inputTranscription` as a post-turn TTS barge-in AFTER gemini-4-live
+        // has completed its generation (`!this.liveTurnInProgress`) — while `liveTurnInProgress`
+        // is true, Gemini Live's server VAD emits `content.interrupted` for genuine barge-ins,
+        // whereas `inputTranscription` frames are frequently trailing ASR finals from the user's
+        // previous question. Also ignore brief conversational backchannels ("uh-huh", "yeah").
+        if (
+          !this.liveTurnInProgress &&
+          text.trim().length > 0 &&
+          !isBackchannelUtterance(text) &&
+          this.clonedTts?.isActive()
+        ) {
           this.clonedTts.interrupt();
           this.turnFirstMediaSent = false;
           this.sink.sendJson({ type: 'interrupted', reason: 'barge-in' });
           this.setState('listening');
         }
-        this.lastUserActivityAt = Date.now();
-        this.suppressGenerationAudio = false;
+        if (!this.liveTurnInProgress) {
+          this.lastUserActivityAt = Date.now();
+          this.suppressGenerationAudio = false;
+        }
         this.sink.sendJson({
           type: 'transcript.input',
           text,

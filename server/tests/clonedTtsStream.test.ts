@@ -14,6 +14,7 @@ import {
 import { loadConfig } from '../src/config.js';
 import {
   GeminiLiveBridge,
+  isBackchannelUtterance,
   type LiveSessionFactory,
 } from '../src/geminiLiveBridge.js';
 import { KnowledgeStore } from '../src/knowledgeParser.js';
@@ -462,5 +463,102 @@ describe('Hybrid Cloned TTS Stream (sentence chunker, WAV/PCM framing, barge-in)
     expect(res.pitchMatch).toBe(true);
     expect(res.warning).toBeNull();
     expect(res.durationSec).toBe(1);
+  });
+
+  it('prevents false barge-in interrupts from late inputTranscription finals and brief backchannels while keeping real barge-in immediate', async () => {
+    expect(isBackchannelUtterance('uh-huh')).toBe(true);
+    expect(isBackchannelUtterance('mm-hmm.')).toBe(true);
+    expect(isBackchannelUtterance('yeah, right')).toBe(true);
+    expect(isBackchannelUtterance('Wait, tell me about Gemini!')).toBe(false);
+    expect(isBackchannelUtterance('Hold on')).toBe(false);
+
+    const dir = makeTempDir();
+    const kbPath = path.join(dir, 'persona.json');
+    fs.writeFileSync(
+      kbPath,
+      JSON.stringify({ name: 'Evan Grenda', role: 'AI GTM Lead', location: 'Marina del Rey, CA', bio: 'Builder.' })
+    );
+
+    const config = loadConfig({
+      GEMINI_API_KEY: 'test-key-backchannel',
+      GEMINI_REPLICATED_VOICE_ID: 'voice_evan_cloned_777',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      UPLOADS_DIR: path.join(dir, 'uploads'),
+      KNOWLEDGE_BASE_PATH: kbPath,
+      PERSONA_DIRECTIVES_PATH: 'none',
+    });
+
+    let liveCallbacks: LiveCallbacks | null = null;
+    const sessionFactory: LiveSessionFactory = async (req) => {
+      liveCallbacks = req.callbacks;
+      queueMicrotask(() => {
+        req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage);
+      });
+      return {
+        sendRealtimeInput: () => {},
+        sendClientContent: () => {},
+        close: () => {},
+      };
+    };
+
+    let abortedCount = 0;
+    const ttsFactory: ClonedTtsStreamFactory = async function* (req) {
+      req.abortSignal.addEventListener('abort', () => {
+        abortedCount += 1;
+      });
+      yield { data: Buffer.from([1, 2, 3, 4]), mimeType: 'audio/l16; rate=24000; channels=1' };
+      await new Promise((r) => setTimeout(r, 45));
+      if (req.abortSignal.aborted) return;
+      yield { data: Buffer.from([5, 6, 7, 8]), mimeType: 'audio/l16; rate=24000; channels=1' };
+    };
+
+    const sentEvents: ServerMessage[] = [];
+    const bridge = new GeminiLiveBridge({
+      config,
+      knowledgeStore: new KnowledgeStore(kbPath, ''),
+      mediaStore: new MediaStore({ uploadsDir: config.uploadsDir, defaultHeadshotPath: '' }),
+      sink: {
+        sendJson: (m) => sentEvents.push(m),
+        sendAudioPcm: () => {},
+      },
+      sessionFactory,
+      clonedTtsStreamFactory: ttsFactory,
+    });
+
+    await bridge.start();
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Active live generation receives late inputTranscription final from user's previous turn -> MUST NOT interrupt
+    liveCallbacks?.onmessage({
+      serverContent: {
+        outputTranscription: { text: 'Right now I lead Enterprise AI GTM at Google Cloud. ', finished: false },
+      },
+    } as LiveServerMessage);
+    await new Promise((r) => setTimeout(r, 10));
+    liveCallbacks?.onmessage({
+      serverContent: {
+        inputTranscription: { text: 'at Google?', finished: true },
+      },
+    } as LiveServerMessage);
+    liveCallbacks?.onmessage({
+      serverContent: {
+        outputTranscription: { text: 'Happy to share more.', finished: true },
+        turnComplete: true,
+      },
+    } as LiveServerMessage);
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Brief backchannel during post-turn TTS drain -> MUST NOT abort closing sentence
+    liveCallbacks?.onmessage({
+      serverContent: {
+        inputTranscription: { text: 'uh-huh', finished: false },
+      },
+    } as LiveServerMessage);
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(abortedCount).toBe(0);
+    expect(sentEvents.filter((e) => e.type === 'interrupted')).toHaveLength(0);
+    expect(sentEvents.some((e) => e.type === 'turn.complete')).toBe(true);
+    bridge.stop();
   });
 });
