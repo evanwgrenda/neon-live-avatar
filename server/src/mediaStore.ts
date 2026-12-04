@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { WavFormatInfo } from '../../shared/protocol.js';
 import { isReplicatedVoiceIdentifier } from './config.js';
-import { describeWavMismatch, parseWavHeader } from './wavUtils.js';
+import { describeWavMismatch, parseWavHeader, parseWavHeaderFromFile } from './wavUtils.js';
 
 export const MAX_AVATAR_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_VOICE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -154,6 +154,20 @@ export class MediaStore {
   private cachedConsentSignature: { key: string; signature: string } | null = null;
   private voiceEnrollmentError: string | null = null;
   private readonly fileShaCache = new Map<string, { fingerprint: string; sha256: string }>();
+  private readonly wavInfoCache = new Map<string, { fingerprint: string; wavInfo: WavFormatInfo | null }>();
+  private uploadsDirCache: {
+    mtimeMs: number;
+    avatar: string | null;
+    voice: string | null;
+    consent: string | null;
+    hasEnrolledJson: boolean;
+  } | null = null;
+  private enrolledVoiceCache: {
+    fingerprint: string;
+    sampleFingerprint: string | null;
+    consentFingerprint: string | null;
+    record: EnrolledVoiceRecord | null;
+  } | null = null;
 
   constructor(options: {
     uploadsDir: string;
@@ -183,25 +197,109 @@ export class MediaStore {
     return sha256;
   }
 
+  private readUploadsDirIndex(): {
+    avatar: string | null;
+    voice: string | null;
+    consent: string | null;
+    hasEnrolledJson: boolean;
+  } | null {
+    let dirStat: fs.Stats;
+    try {
+      dirStat = fs.statSync(this.uploadsDir);
+    } catch {
+      this.uploadsDirCache = null;
+      return null;
+    }
+
+    if (this.uploadsDirCache && this.uploadsDirCache.mtimeMs === dirStat.mtimeMs) {
+      return this.uploadsDirCache;
+    }
+
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.uploadsDir);
+    } catch {
+      this.uploadsDirCache = null;
+      return null;
+    }
+
+    let avatar: string | null = null;
+    let voice: string | null = null;
+    let consent: string | null = null;
+    let hasEnrolledJson = false;
+
+    for (const name of entries) {
+      if (!avatar && name.startsWith('avatar.')) {
+        avatar = path.join(this.uploadsDir, name);
+      } else if (!voice && name.startsWith('voice.')) {
+        voice = path.join(this.uploadsDir, name);
+      } else if (!consent && name.startsWith('consent.')) {
+        consent = path.join(this.uploadsDir, name);
+      } else if (name === ENROLLED_VOICE_FILENAME) {
+        hasEnrolledJson = true;
+      }
+    }
+
+    this.uploadsDirCache = {
+      mtimeMs: dirStat.mtimeMs,
+      avatar,
+      voice,
+      consent,
+      hasEnrolledJson,
+    };
+    return this.uploadsDirCache;
+  }
+
   private findUploadedFile(prefix: 'avatar' | 'voice' | 'consent'): string | null {
-    if (!fs.existsSync(this.uploadsDir)) return null;
-    const entries = fs.readdirSync(this.uploadsDir);
-    const match = entries.find((name) => name.startsWith(`${prefix}.`));
-    return match ? path.join(this.uploadsDir, match) : null;
+    const index = this.readUploadsDirIndex();
+    return index ? index[prefix] : null;
+  }
+
+  private invalidateUploadsCache(): void {
+    this.uploadsDirCache = null;
   }
 
   private removeUploadedFiles(prefix: 'avatar' | 'voice' | 'consent'): void {
     if (!fs.existsSync(this.uploadsDir)) return;
     for (const name of fs.readdirSync(this.uploadsDir)) {
       if (name.startsWith(`${prefix}.`)) {
-        fs.unlinkSync(path.join(this.uploadsDir, name));
+        const fullPath = path.join(this.uploadsDir, name);
+        fs.unlinkSync(fullPath);
+        this.wavInfoCache.delete(fullPath);
+        this.fileShaCache.delete(fullPath);
       }
     }
+    this.invalidateUploadsCache();
   }
 
   private fileFingerprint(filePath: string): string {
     const stat = fs.statSync(filePath);
     return `${filePath}:${stat.mtimeMs}:${stat.size}`;
+  }
+
+  private tryFileFingerprint(filePath: string): string | null {
+    try {
+      return this.fileFingerprint(filePath);
+    } catch {
+      return null;
+    }
+  }
+
+  private readCachedWavHeader(filePath: string): WavFormatInfo | null {
+    try {
+      const stat = fs.statSync(filePath);
+      const fingerprint = `${filePath}:${stat.mtimeMs}:${stat.size}`;
+      const cached = this.wavInfoCache.get(filePath);
+      if (cached && cached.fingerprint === fingerprint) {
+        return cached.wavInfo;
+      }
+      const wavInfo = parseWavHeaderFromFile(filePath, stat.size);
+      this.wavInfoCache.set(filePath, { fingerprint, wavInfo });
+      return wavInfo;
+    } catch {
+      this.wavInfoCache.delete(filePath);
+      return null;
+    }
   }
 
   getAvatarUrl(): string {
@@ -252,6 +350,7 @@ export class MediaStore {
     this.removeUploadedFiles('avatar');
     const targetPath = path.join(this.uploadsDir, `avatar.${format.ext}`);
     fs.writeFileSync(targetPath, buffer);
+    this.invalidateUploadsCache();
     this.avatarVersion = Date.now();
 
     return {
@@ -269,14 +368,7 @@ export class MediaStore {
   getActiveVoiceSample(): ActiveVoiceSampleInfo | null {
     const resolveInfo = (filePath: string, isUploaded: boolean): ActiveVoiceSampleInfo => {
       const mime = mimeFromAudioExt(filePath);
-      let wavInfo: WavFormatInfo | null = null;
-      if (mime === 'audio/wav') {
-        try {
-          wavInfo = parseWavHeader(fs.readFileSync(filePath));
-        } catch {
-          wavInfo = null;
-        }
-      }
+      const wavInfo = mime === 'audio/wav' ? this.readCachedWavHeader(filePath) : null;
       return {
         filePath,
         filename: path.basename(filePath),
@@ -328,6 +420,9 @@ export class MediaStore {
     const filename = `voice.${format.ext}`;
     const targetPath = path.join(this.uploadsDir, filename);
     fs.writeFileSync(targetPath, buffer);
+    this.invalidateUploadsCache();
+    this.wavInfoCache.delete(targetPath);
+    this.fileShaCache.delete(targetPath);
     this.clearEnrolledVoiceRecord();
 
     return { filename, format, wavInfo };
@@ -340,19 +435,15 @@ export class MediaStore {
 
   getActiveConsentClip(): ActiveConsentClipInfo | null {
     const resolveConsent = (filePath: string, isUploaded: boolean): ActiveConsentClipInfo | null => {
-      try {
-        const wavInfo = parseWavHeader(fs.readFileSync(filePath));
-        if (!wavInfo) return null;
-        return {
-          filePath,
-          filename: path.basename(filePath),
-          mime: 'audio/wav',
-          isUploaded,
-          wavInfo,
-        };
-      } catch {
-        return null;
-      }
+      const wavInfo = this.readCachedWavHeader(filePath);
+      if (!wavInfo) return null;
+      return {
+        filePath,
+        filename: path.basename(filePath),
+        mime: 'audio/wav',
+        isUploaded,
+        wavInfo,
+      };
     };
 
     const uploaded = this.findUploadedFile('consent');
@@ -399,6 +490,9 @@ export class MediaStore {
     const filename = 'consent.wav';
     const targetPath = path.join(this.uploadsDir, filename);
     fs.writeFileSync(targetPath, buffer);
+    this.invalidateUploadsCache();
+    this.wavInfoCache.delete(targetPath);
+    this.fileShaCache.delete(targetPath);
     this.clearCachedConsentSignature();
     this.clearEnrolledVoiceRecord();
 
@@ -412,8 +506,33 @@ export class MediaStore {
   }
 
   getEnrolledVoiceRecord(): EnrolledVoiceRecord | null {
+    const index = this.readUploadsDirIndex();
+    if (!index || !index.hasEnrolledJson) {
+      this.enrolledVoiceCache = null;
+      return null;
+    }
+
     const filePath = this.getEnrolledVoiceFilePath();
-    if (!fs.existsSync(filePath)) return null;
+    const recordFingerprint = this.tryFileFingerprint(filePath);
+    if (!recordFingerprint) {
+      this.enrolledVoiceCache = null;
+      return null;
+    }
+
+    const samplePath = index.voice ?? (this.defaultVoiceSamplePath || null);
+    const consentPath = index.consent ?? (this.defaultVoiceConsentPath || null);
+    const sampleFingerprint = samplePath ? this.tryFileFingerprint(samplePath) : null;
+    const consentFingerprint = consentPath ? this.tryFileFingerprint(consentPath) : null;
+
+    if (
+      this.enrolledVoiceCache &&
+      this.enrolledVoiceCache.fingerprint === recordFingerprint &&
+      this.enrolledVoiceCache.sampleFingerprint === sampleFingerprint &&
+      this.enrolledVoiceCache.consentFingerprint === consentFingerprint
+    ) {
+      return this.enrolledVoiceCache.record;
+    }
+
     try {
       const raw = fs.readFileSync(filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<EnrolledVoiceRecord>;
@@ -425,6 +544,12 @@ export class MediaStore {
         typeof parsed.sampleSha256 !== 'string' ||
         typeof parsed.consentSha256 !== 'string'
       ) {
+        this.enrolledVoiceCache = {
+          fingerprint: recordFingerprint,
+          sampleFingerprint,
+          consentFingerprint,
+          record: null,
+        };
         return null;
       }
 
@@ -438,18 +563,32 @@ export class MediaStore {
           currentSampleSha !== parsed.sampleSha256 ||
           currentConsentSha !== parsed.consentSha256
         ) {
+          this.enrolledVoiceCache = {
+            fingerprint: recordFingerprint,
+            sampleFingerprint,
+            consentFingerprint,
+            record: null,
+          };
           return null;
         }
       }
 
-      return {
+      const record: EnrolledVoiceRecord = {
         voiceId: parsed.voiceId.trim(),
         enrolledAt: parsed.enrolledAt,
         expireTime: typeof parsed.expireTime === 'string' ? parsed.expireTime : null,
         sampleSha256: parsed.sampleSha256,
         consentSha256: parsed.consentSha256,
       };
+      this.enrolledVoiceCache = {
+        fingerprint: recordFingerprint,
+        sampleFingerprint,
+        consentFingerprint,
+        record,
+      };
+      return record;
     } catch {
+      this.enrolledVoiceCache = null;
       return null;
     }
   }
@@ -466,6 +605,8 @@ export class MediaStore {
     fs.chmodSync(tmpPath, 0o600);
     fs.renameSync(tmpPath, filePath);
     fs.chmodSync(filePath, 0o600);
+    this.invalidateUploadsCache();
+    this.enrolledVoiceCache = null;
     this.voiceEnrollmentError = null;
   }
 
@@ -478,6 +619,8 @@ export class MediaStore {
     } catch {
       // Ignore unlink race
     }
+    this.invalidateUploadsCache();
+    this.enrolledVoiceCache = null;
     this.voiceEnrollmentError = null;
   }
 

@@ -1279,8 +1279,13 @@ export class KnowledgeStore {
   }
 
   private computePathSignature(target: string): string {
-    if (!target || !fs.existsSync(target)) return 'missing';
-    const stat = fs.statSync(target);
+    if (!target) return 'missing';
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(target);
+    } catch {
+      return 'missing';
+    }
     if (stat.isFile()) {
       return `${stat.mtimeMs}:${stat.size}`;
     }

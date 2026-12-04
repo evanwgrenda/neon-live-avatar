@@ -1,10 +1,16 @@
 import type { ParsedPersonaKnowledge } from './knowledgeParser.js';
 
+const compiledPromptCache = new WeakMap<ParsedPersonaKnowledge, string>();
+
 /**
  * Builds the strict first-person grounded system instruction sent to Gemini 4 Live.
  * Every factual claim is derived dynamically from the parsed knowledge base — never hardcoded.
  */
 export function buildPersonaSystemInstruction(knowledge: ParsedPersonaKnowledge): string {
+  const cached = compiledPromptCache.get(knowledge);
+  if (cached !== undefined) {
+    return cached;
+  }
   const sections: string[] = [];
 
   sections.push(
@@ -116,5 +122,7 @@ ${knowledge.aboutParagraphs.join('\n\n')}`);
     sections.push(`### Additional Verified Context\n${extraLines.join('\n')}`);
   }
 
-  return sections.join('\n\n');
+  const compiled = sections.join('\n\n');
+  compiledPromptCache.set(knowledge, compiled);
+  return compiled;
 }

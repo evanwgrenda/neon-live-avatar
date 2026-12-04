@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {
   VOICE_CLONE_BITS_PER_SAMPLE,
   VOICE_CLONE_CHANNELS,
@@ -5,14 +6,20 @@ import {
   type WavFormatInfo,
 } from '../../shared/protocol.js';
 
+const WAV_HEADER_PROBE_BYTES = 4096;
+
 /**
  * Parses a RIFF/WAVE binary buffer by walking sub-chunks (`fmt `, `data`, etc.).
+ * Accepts an optional `totalFileLength` when parsing a prefix slice read from disk
+ * so `durationSec` accurately reflects the full payload without loading multi-MB audio.
  * Returns null if the buffer is not a structurally valid WAVE file.
  */
-export function parseWavHeader(buffer: Buffer): WavFormatInfo | null {
+export function parseWavHeader(buffer: Buffer, totalFileLength?: number): WavFormatInfo | null {
   if (buffer.length < 44) return null;
   if (buffer.subarray(0, 4).toString('ascii') !== 'RIFF') return null;
   if (buffer.subarray(8, 12).toString('ascii') !== 'WAVE') return null;
+
+  const effectiveLength = totalFileLength ?? buffer.length;
 
   let offset = 12;
   let audioFormat: number | null = null;
@@ -34,8 +41,10 @@ export function parseWavHeader(buffer: Buffer): WavFormatInfo | null {
       sampleRate = buffer.readUInt32LE(dataStart + 4);
       byteRate = buffer.readUInt32LE(dataStart + 8);
       bitsPerSample = buffer.readUInt16LE(dataStart + 14);
+      if (dataSize !== null) break;
     } else if (chunkId === 'data') {
-      dataSize = Math.min(chunkSize, Math.max(0, buffer.length - dataStart));
+      dataSize = Math.min(chunkSize, Math.max(0, effectiveLength - dataStart));
+      if (audioFormat !== null) break;
     }
 
     // RIFF chunks are word-aligned (padded by 1 byte if chunkSize is odd)
@@ -53,9 +62,14 @@ export function parseWavHeader(buffer: Buffer): WavFormatInfo | null {
     return null;
   }
 
+  // If parsing a truncated header slice and we never reached the `data` chunk, signal caller to fallback
+  if (totalFileLength !== undefined && totalFileLength > buffer.length && dataSize === null) {
+    return null;
+  }
+
   const effectiveByteRate =
     byteRate && byteRate > 0 ? byteRate : sampleRate * channels * (bitsPerSample / 8);
-  const actualDataBytes = dataSize ?? Math.max(0, buffer.length - 44);
+  const actualDataBytes = dataSize ?? Math.max(0, effectiveLength - 44);
   const durationSec =
     effectiveByteRate > 0 ? Number((actualDataBytes / effectiveByteRate).toFixed(2)) : 0;
 
@@ -74,6 +88,35 @@ export function parseWavHeader(buffer: Buffer): WavFormatInfo | null {
     durationSec,
     isGeminiVoiceCloneCompatible,
   };
+}
+
+/**
+ * Fast WAV header parser that reads only the leading 4KB header slice from disk
+ * instead of slurping multi-MB audio payloads. Falls back to full-file read only
+ * when leading metadata chunks push `fmt `/`data` past 4KB.
+ */
+export function parseWavHeaderFromFile(filePath: string, knownSize?: number): WavFormatInfo | null {
+  const totalSize = knownSize ?? fs.statSync(filePath).size;
+  if (totalSize < 44) return null;
+
+  const probeLen = Math.min(totalSize, WAV_HEADER_PROBE_BYTES);
+  const slice = Buffer.allocUnsafe(probeLen);
+  const fd = fs.openSync(filePath, 'r');
+  let bytesRead = 0;
+  try {
+    bytesRead = fs.readSync(fd, slice, 0, probeLen, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const headerSlice = bytesRead === probeLen ? slice : slice.subarray(0, bytesRead);
+  const parsed = parseWavHeader(headerSlice, totalSize);
+  if (parsed !== null || totalSize <= WAV_HEADER_PROBE_BYTES) {
+    return parsed;
+  }
+
+  // Rare case: oversized metadata chunks before `fmt `/`data` — fallback to full file
+  return parseWavHeader(fs.readFileSync(filePath));
 }
 
 export function describeWavMismatch(info: WavFormatInfo | null, label: string): string {
