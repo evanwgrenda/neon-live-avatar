@@ -54,6 +54,15 @@ describe('Hybrid Cloned TTS Stream (sentence chunker, WAV/PCM framing, barge-in)
     const step3 = extractSpeakableChunks(step2.remainder, true);
     expect(step3.sentences).toEqual(['and shipping live AI apps']);
     expect(step3.remainder).toBe('');
+
+    // Eager first-chunk mode splits long unpunctuated openings cleanly at a phrase boundary
+    const eagerUnpunctuated = extractSpeakableChunks(
+      'I lead Enterprise AI go to market across Southern California at Google Cloud',
+      false,
+      { eagerFirstChunk: true }
+    );
+    expect(eagerUnpunctuated.sentences).toEqual(['I lead Enterprise AI go to market']);
+    expect(eagerUnpunctuated.remainder).toBe('across Southern California at Google Cloud');
   });
 
   it('strips RIFF/WAVE headers cleanly and carries odd bytes across chunk boundaries', () => {

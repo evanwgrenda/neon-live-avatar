@@ -3,6 +3,9 @@ import { GoogleGenAI, Modality } from '@google/genai';
 export const DEFAULT_CLONED_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const CLAUSE_SPLIT_MIN_BUFFER = 40;
 const CLAUSE_SPLIT_MIN_PREFIX = 22;
+const FIRST_CLAUSE_MIN_PREFIX = 18;
+const FIRST_UNPUNCTUATED_SOFT_SPLIT_MIN = 52;
+const FIRST_UNPUNCTUATED_MIN_PREFIX = 26;
 const MAX_CONCURRENT_TTS_PREFETCH = 3;
 const MAX_GENAI_CLIENT_CACHE = 8;
 
@@ -59,16 +62,27 @@ function cleanSpeakableText(raw: string): string {
     .trim();
 }
 
+export interface ExtractSpeakableChunksOptions {
+  /**
+   * When true (before the first sentence of a turn has been dispatched to TTS),
+   * flush eagerly on early clause punctuation or a natural phrase boundary in
+   * long unpunctuated runs to minimize first-audio TTFB.
+   */
+  eagerFirstChunk?: boolean;
+}
+
 /**
  * Splits streamed transcript deltas into natural speakable sentences or clauses so
- * cloned TTS can start emitting audio fast (~750ms TTFB) without waiting for an entire paragraph.
+ * cloned TTS can start emitting audio fast (~600-750ms TTFB) without waiting for an entire paragraph.
  */
 export function extractSpeakableChunks(
   buffer: string,
-  flushAll: boolean
+  flushAll: boolean,
+  options?: ExtractSpeakableChunksOptions
 ): { sentences: string[]; remainder: string } {
   const sentences: string[] = [];
   let remaining = buffer;
+  let eager = Boolean(options?.eagerFirstChunk);
 
   while (remaining.length > 0) {
     // 1. Prefer clear sentence boundary (. ! ? or newline followed by whitespace)
@@ -78,18 +92,21 @@ export function extractSpeakableChunks(
       remaining = sentenceMatch[2] ?? '';
       if (/[a-zA-Z0-9]/.test(candidate)) {
         sentences.push(candidate);
+        eager = false;
       }
       continue;
     }
 
-    // 2. For longer unpunctuated runs, split on a natural clause boundary (comma/semicolon/colon/em-dash)
-    if (remaining.length >= CLAUSE_SPLIT_MIN_BUFFER) {
+    // 2. Clause boundary (comma/semicolon/colon/em-dash)
+    const minBuf = eager ? FIRST_CLAUSE_MIN_PREFIX : CLAUSE_SPLIT_MIN_BUFFER;
+    const minPrefix = eager ? FIRST_CLAUSE_MIN_PREFIX : CLAUSE_SPLIT_MIN_PREFIX;
+    if (remaining.length >= minBuf) {
       const clauseRegex = /([;:—,]|\s-\s)\s+/g;
       let match: RegExpExecArray | null = null;
       let splitAt = -1;
       while ((match = clauseRegex.exec(remaining)) !== null) {
         const endIdx = match.index + match[0].length;
-        if (endIdx >= CLAUSE_SPLIT_MIN_PREFIX) {
+        if (endIdx >= minPrefix) {
           splitAt = endIdx;
           break;
         }
@@ -99,8 +116,38 @@ export function extractSpeakableChunks(
         remaining = remaining.slice(splitAt);
         if (/[a-zA-Z0-9]/.test(candidate)) {
           sentences.push(candidate);
+          eager = false;
         }
         continue;
+      }
+    }
+
+    // 3. On the very first chunk of a turn, prevent multi-second stalls on long
+    // unpunctuated clauses by splitting cleanly at a natural phrase/conjunction boundary.
+    if (eager && remaining.length >= FIRST_UNPUNCTUATED_SOFT_SPLIT_MIN) {
+      const conjunctionRegex = /\s+(?:where|which|that|while|when|because|and|with|for|across|at|in|on)\s+/gi;
+      let match: RegExpExecArray | null = null;
+      let splitAt = -1;
+      while ((match = conjunctionRegex.exec(remaining)) !== null) {
+        if (match.index >= FIRST_UNPUNCTUATED_MIN_PREFIX) {
+          splitAt = match.index;
+          break;
+        }
+      }
+      if (splitAt < 0) {
+        const lastSpace = remaining.lastIndexOf(' ', FIRST_UNPUNCTUATED_SOFT_SPLIT_MIN);
+        if (lastSpace >= FIRST_UNPUNCTUATED_MIN_PREFIX) {
+          splitAt = lastSpace;
+        }
+      }
+      if (splitAt > 0) {
+        const candidate = cleanSpeakableText(remaining.slice(0, splitAt));
+        remaining = remaining.slice(splitAt).trimStart();
+        if (/[a-zA-Z0-9]/.test(candidate)) {
+          sentences.push(candidate);
+          eager = false;
+          continue;
+        }
       }
     }
 
@@ -259,6 +306,7 @@ export class ClonedTtsTurnSynthesizer {
   private inFlightPrefetches = 0;
   private processing = false;
   private liveTurnCompleted = false;
+  private enqueuedAnySentenceThisTurn = false;
   private emittedFirstAudioThisTurn = false;
   private emittedAnyAudioThisTurn = false;
 
@@ -369,9 +417,12 @@ export class ClonedTtsTurnSynthesizer {
     if (!delta) return;
     this.liveTurnCompleted = false;
     this.textBuffer += delta;
-    const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, false);
+    const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, false, {
+      eagerFirstChunk: !this.enqueuedAnySentenceThisTurn,
+    });
     this.textBuffer = remainder;
     if (sentences.length > 0) {
+      this.enqueuedAnySentenceThisTurn = true;
       this.enqueueSentences(sentences);
     }
   }
@@ -382,6 +433,7 @@ export class ClonedTtsTurnSynthesizer {
     this.liveTurnCompleted = true;
 
     if (sentences.length > 0) {
+      this.enqueuedAnySentenceThisTurn = true;
       this.enqueueSentences(sentences);
       return;
     }
@@ -407,6 +459,7 @@ export class ClonedTtsTurnSynthesizer {
     this.textBuffer = '';
     this.processing = false;
     this.liveTurnCompleted = false;
+    this.enqueuedAnySentenceThisTurn = false;
     this.emittedFirstAudioThisTurn = false;
     this.emittedAnyAudioThisTurn = false;
   }
@@ -418,6 +471,7 @@ export class ClonedTtsTurnSynthesizer {
   private finishDrainedTurn(genId: number): void {
     if (genId !== this.generationId) return;
     this.liveTurnCompleted = false;
+    this.enqueuedAnySentenceThisTurn = false;
     this.emittedFirstAudioThisTurn = false;
     this.emittedAnyAudioThisTurn = false;
     this.onTurnDrained();
