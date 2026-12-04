@@ -11,6 +11,7 @@ import {
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
   sanitizePresetVoiceId,
+  shouldAutoGreetOnStart,
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
@@ -226,5 +227,11 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner,
     expect(takePendingPrompt(pendingRef)).toBe(firstPrompt);
     expect(pendingRef.current).toBeNull();
     expect(takePendingPrompt(pendingRef)).toBeNull();
+
+    // Auto-greet is enabled for direct Start Conversation, skipped for standby suggestion pills
+    expect(shouldAutoGreetOnStart(null)).toBe(true);
+    expect(shouldAutoGreetOnStart(undefined)).toBe(true);
+    expect(shouldAutoGreetOnStart('   ')).toBe(true);
+    expect(shouldAutoGreetOnStart(firstPrompt)).toBe(false);
   });
 });

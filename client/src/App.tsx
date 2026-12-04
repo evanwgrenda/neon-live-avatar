@@ -53,6 +53,7 @@ import {
   isFatalSessionErrorCode,
   resolveEffectiveUseVoiceSample,
   sanitizePresetVoiceId,
+  shouldAutoGreetOnStart,
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
@@ -561,6 +562,7 @@ export function App() {
         publicVisitorMode,
         persona?.voiceReplicationReady,
       ),
+      autoGreet: shouldAutoGreetOnStart(pendingPromptRef.current),
     });
   }, [
     anamAvatarIdOverride,

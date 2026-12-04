@@ -68,6 +68,14 @@ export function takePendingPrompt(ref: { current: string | null }): string | nul
   return queued;
 }
 
+/**
+ * Triggers a warm spoken opening intro when the visitor clicks "Start Conversation" directly,
+ * while skipping the generic intro when starting via a standby suggestion pill.
+ */
+export function shouldAutoGreetOnStart(pendingPrompt: string | null | undefined): boolean {
+  return !(pendingPrompt && pendingPrompt.trim().length > 0);
+}
+
 export const KNOWN_PRESET_VOICES = [
   'Charon',
   'Puck',
