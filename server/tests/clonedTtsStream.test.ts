@@ -5,8 +5,10 @@ import type { LiveCallbacks, LiveServerMessage } from '@google/genai';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ServerMessage } from '../../shared/protocol.js';
 import {
+  clearClonedTtsCooldownsForTest,
   ClonedTtsTurnSynthesizer,
   extractSpeakableChunks,
+  FALLBACK_CLONED_TTS_MODEL,
   polishTtsSegmentPcm,
   stripWavHeaderAndAlignPcm,
   type ClonedTtsStreamFactory,
@@ -592,5 +594,107 @@ describe('Hybrid Cloned TTS Stream (sentence chunker, WAV/PCM framing, barge-in)
 
     expect(polished.length).toBeLessThan(9000);
     expect(Math.abs(polished.readInt16LE(0))).toBe(0);
+  });
+
+  it('fails over cloned TTS from flash-lite-tts to flash-tts on 429 and falls back seamlessly to native Gemini Live audio if all TTS models hit 429', async () => {
+    clearClonedTtsCooldownsForTest();
+
+    // 1. Primary model 429 -> transparently retries on gemini-3.8-flash-tts keeping cloned voice
+    const attemptedModels: string[] = [];
+    const emitted: Buffer[] = [];
+    let drained = false;
+    const failoverFactory: ClonedTtsStreamFactory = async function* (req) {
+      attemptedModels.push(req.model);
+      if (req.model === 'gemini-3.8-flash-lite-tts') {
+        throw new Error('{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}');
+      }
+      yield { data: Buffer.from([7, 7, 8, 8]), mimeType: 'audio/l16; rate=24000; channels=1' };
+    };
+
+    const synth = new ClonedTtsTurnSynthesizer({
+      apiKey: 'test-key',
+      apiVersion: 'v1beta',
+      voiceId: 'voice_evan_cloned_777',
+      streamFactory: failoverFactory,
+      onFirstAudio: () => {},
+      onAudioPcm: (b) => emitted.push(b),
+      onTurnDrained: () => {
+        drained = true;
+      },
+    });
+    synth.pushTextDelta('Failover test sentence.');
+    synth.markLiveTurnComplete();
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(attemptedModels).toEqual(['gemini-3.8-flash-lite-tts', FALLBACK_CLONED_TTS_MODEL]);
+    expect(Buffer.concat(emitted)).toEqual(Buffer.from([7, 7, 8, 8]));
+    expect(drained).toBe(true);
+
+    // 2. When BOTH cloned TTS models hit 429 in GeminiLiveBridge, flush buffered native Charon audio instead of going mute!
+    clearClonedTtsCooldownsForTest();
+    const dir = makeTempDir();
+    const kbPath = path.join(dir, 'persona.json');
+    fs.writeFileSync(
+      kbPath,
+      JSON.stringify({ name: 'Evan Grenda', role: 'AI GTM Lead', location: 'Marina del Rey, CA', bio: 'Builder.' })
+    );
+    const config = loadConfig({
+      GEMINI_API_KEY: 'test-key-429-fallback',
+      GEMINI_REPLICATED_VOICE_ID: 'voice_evan_cloned_777',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      UPLOADS_DIR: path.join(dir, 'uploads'),
+      KNOWLEDGE_BASE_PATH: kbPath,
+      PERSONA_DIRECTIVES_PATH: 'none',
+    });
+
+    let liveCallbacks: LiveCallbacks | null = null;
+    const sessionFactory: LiveSessionFactory = async (req) => {
+      liveCallbacks = req.callbacks;
+      queueMicrotask(() => req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage));
+      return { sendRealtimeInput: () => {}, sendClientContent: () => {}, close: () => {} };
+    };
+
+    const all429Factory: ClonedTtsStreamFactory = async function* () {
+      if (Date.now() < 0) {
+        yield { data: Buffer.alloc(0), mimeType: 'audio/l16; rate=24000; channels=1' };
+      }
+      throw new Error('429 RESOURCE_EXHAUSTED');
+    };
+
+    const nativePcm = Buffer.from([0x21, 0x22, 0x23, 0x24]);
+    const sentAudio: Buffer[] = [];
+    const sentEvents: ServerMessage[] = [];
+    const bridge = new GeminiLiveBridge({
+      config,
+      knowledgeStore: new KnowledgeStore(kbPath, ''),
+      mediaStore: new MediaStore({ uploadsDir: config.uploadsDir, defaultHeadshotPath: '' }),
+      sink: {
+        sendJson: (m) => sentEvents.push(m),
+        sendAudioPcm: (b) => sentAudio.push(b),
+      },
+      sessionFactory,
+      clonedTtsStreamFactory: all429Factory,
+    });
+
+    await bridge.start();
+    await new Promise((r) => setTimeout(r, 15));
+
+    liveCallbacks?.onmessage({
+      serverContent: {
+        outputTranscription: { text: 'Fallback audio must play!', finished: true },
+        modelTurn: {
+          parts: [
+            { inlineData: { mimeType: 'audio/pcm;rate=24000', data: nativePcm.toString('base64') } },
+          ],
+        },
+        turnComplete: true,
+      },
+    } as LiveServerMessage);
+
+    await new Promise((r) => setTimeout(r, 60));
+    expect(Buffer.concat(sentAudio)).toEqual(nativePcm);
+    expect(sentEvents.some((e) => e.type === 'turn.complete')).toBe(true);
+    bridge.stop();
+    clearClonedTtsCooldownsForTest();
   });
 });

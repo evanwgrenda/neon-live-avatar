@@ -253,6 +253,8 @@ export class GeminiLiveBridge {
   private lastUserActivityAt: number | null = null;
   private suppressGenerationAudio = false;
   private detectedVideoMimeType: string | null = null;
+  private nativeAudioFallbackBuffer: Buffer[] = [];
+  private turnUsingNativeFallback = false;
 
   constructor(options: {
     config: ServerConfig;
@@ -313,6 +315,8 @@ export class GeminiLiveBridge {
     this.suppressGenerationAudio = false;
     this.turnFirstMediaSent = false;
     this.liveTurnInProgress = true;
+    this.turnUsingNativeFallback = false;
+    this.nativeAudioFallbackBuffer = [];
     this.lastUserActivityAt = Date.now();
     this.setState('thinking');
 
@@ -358,6 +362,8 @@ export class GeminiLiveBridge {
     this.suppressGenerationAudio = false;
     this.voiceConsentVerified = false;
     this.detectedVideoMimeType = null;
+    this.nativeAudioFallbackBuffer = [];
+    this.turnUsingNativeFallback = false;
 
     const avatarEngine = startConfig?.avatarEngine
       ? normalizeAvatarEngine(startConfig.avatarEngine)
@@ -483,6 +489,7 @@ export class GeminiLiveBridge {
         model: this.config.geminiClonedTtsModel,
         streamFactory: this.clonedTtsStreamFactory,
         onFirstAudio: () => {
+          this.nativeAudioFallbackBuffer = [];
           if (!this.stopping && !this.suppressGenerationAudio) {
             this.emitFirstTurnMediaMetrics();
           }
@@ -492,8 +499,38 @@ export class GeminiLiveBridge {
             this.sink.sendAudioPcm(pcmChunk);
           }
         },
+        onError: (errMsg) => {
+          if (this.stopping || this.suppressGenerationAudio || this.turnUsingNativeFallback) {
+            return;
+          }
+          console.warn(
+            `[neon-live-avatar] Cloned TTS unavailable for this turn (${errMsg}); falling back seamlessly to native Gemini Live voice.`
+          );
+          this.turnUsingNativeFallback = true;
+          this.clonedTts?.interrupt();
+          const buffered = this.nativeAudioFallbackBuffer;
+          this.nativeAudioFallbackBuffer = [];
+          for (const chunk of buffered) {
+            if (chunk.length > 0) {
+              this.emitFirstTurnMediaMetrics();
+              this.sink.sendAudioPcm(chunk);
+            }
+          }
+          if (!this.liveTurnInProgress) {
+            this.turnUsingNativeFallback = false;
+            this.suppressGenerationAudio = false;
+            this.turnFirstMediaSent = false;
+            this.lastUserActivityAt = null;
+            this.sink.sendJson({ type: 'turn.complete' });
+            if (!this.stopping) {
+              this.setState('listening');
+            }
+          }
+        },
         onTurnDrained: () => {
           if (this.stopping) return;
+          this.nativeAudioFallbackBuffer = [];
+          this.turnUsingNativeFallback = false;
           this.suppressGenerationAudio = false;
           this.turnFirstMediaSent = false;
           this.lastUserActivityAt = null;
@@ -766,6 +803,8 @@ export class GeminiLiveBridge {
     // 1. Server-side VAD barge-in interruption (START_OF_ACTIVITY_INTERRUPTS)
     if (content.interrupted) {
       this.clonedTts?.interrupt();
+      this.nativeAudioFallbackBuffer = [];
+      this.turnUsingNativeFallback = false;
       this.liveTurnInProgress = false;
       this.suppressGenerationAudio = false;
       this.turnFirstMediaSent = false;
@@ -831,7 +870,7 @@ export class GeminiLiveBridge {
           text,
           finished,
         });
-        if (this.clonedTts && text.length > 0) {
+        if (this.clonedTts && !this.turnUsingNativeFallback && text.length > 0) {
           this.clonedTts.pushTextDelta(text);
         }
       }
@@ -877,16 +916,23 @@ export class GeminiLiveBridge {
             timestampMs: Date.now(),
           });
         } else if (
-          !this.clonedTts &&
           !this.suppressGenerationAudio &&
           (!mime || mime.startsWith('audio/'))
         ) {
-          // When hybrid cloned TTS is active, gemini-4-live's preset audio is intentionally
-          // suppressed so ONLY Evan's cloned voice streams to the browser / Anam WebRTC.
           const pcmBuffer = Buffer.from(inline.data, 'base64');
           if (pcmBuffer.length > 0) {
-            this.emitFirstTurnMediaMetrics();
-            this.sink.sendAudioPcm(pcmBuffer);
+            if (!this.clonedTts || this.turnUsingNativeFallback) {
+              this.emitFirstTurnMediaMetrics();
+              this.sink.sendAudioPcm(pcmBuffer);
+            } else if (
+              !this.clonedTts.hasEmittedAudioThisTurn() &&
+              this.nativeAudioFallbackBuffer.length < 180
+            ) {
+              // Hold a bounded copy of native Gemini Live audio until cloned TTS emits its first
+              // byte so if all cloned TTS models hit 429/quota, we flush native audio seamlessly
+              // instead of leaving the avatar mute.
+              this.nativeAudioFallbackBuffer.push(pcmBuffer);
+            }
           }
         }
       }
@@ -895,10 +941,11 @@ export class GeminiLiveBridge {
     // 5. Turn completion
     if (content.turnComplete) {
       this.liveTurnInProgress = false;
-      if (this.clonedTts) {
+      if (this.clonedTts && !this.turnUsingNativeFallback) {
         if (this.suppressGenerationAudio) {
           // Turn was manually interrupted by client; discard any residual buffered text and settle.
           this.clonedTts.interrupt();
+          this.nativeAudioFallbackBuffer = [];
           this.suppressGenerationAudio = false;
           this.turnFirstMediaSent = false;
           this.lastUserActivityAt = null;
@@ -913,6 +960,8 @@ export class GeminiLiveBridge {
         return;
       }
 
+      this.nativeAudioFallbackBuffer = [];
+      this.turnUsingNativeFallback = false;
       this.suppressGenerationAudio = false;
       this.turnFirstMediaSent = false;
       this.lastUserActivityAt = null;
@@ -965,6 +1014,8 @@ export class GeminiLiveBridge {
     }
 
     this.clonedTts?.interrupt();
+    this.nativeAudioFallbackBuffer = [];
+    this.turnUsingNativeFallback = false;
     this.liveTurnInProgress = true;
     this.suppressGenerationAudio = false;
     this.turnFirstMediaSent = false;
@@ -992,6 +1043,8 @@ export class GeminiLiveBridge {
     if (!this.session || this.stopping) return;
 
     this.clonedTts?.interrupt();
+    this.nativeAudioFallbackBuffer = [];
+    this.turnUsingNativeFallback = false;
     if (
       this.liveTurnInProgress ||
       (!this.clonedTts && (this.state === 'speaking' || this.state === 'thinking'))
@@ -1026,6 +1079,8 @@ export class GeminiLiveBridge {
     this.suppressGenerationAudio = false;
     this.voiceConsentVerified = false;
     this.detectedVideoMimeType = null;
+    this.nativeAudioFallbackBuffer = [];
+    this.turnUsingNativeFallback = false;
     this.setState('idle');
   }
 }

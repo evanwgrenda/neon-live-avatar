@@ -186,7 +186,7 @@ export function App() {
       },
       onPlaybackDrained: () => {
         if (activeSessionEngineRef.current === 'anam' && anamEngineRef.current?.isStreaming()) {
-          scheduleAnamTailHold(550);
+          scheduleAnamTailHold(250);
           return;
         }
         if (!anamTailActiveRef.current) {
@@ -431,7 +431,7 @@ export function App() {
           } else {
             anamEngineRef.current?.endAudioSequence();
             if (activeSessionEngineRef.current === 'anam') {
-              scheduleAnamTailHold(550);
+              scheduleAnamTailHold(250);
             }
           }
           setTranscript((prev) =>
@@ -545,7 +545,7 @@ export function App() {
     const startEpoch = ++sessionStartEpochRef.current;
     pendingAnamPcmRef.current = [];
     pendingAnamTurnCompleteRef.current = false;
-    engine.setEchoTailMs(chosenEngine === 'anam' ? 650 : 320);
+    engine.setEchoTailMs(chosenEngine === 'anam' ? 350 : 220);
     if (chosenEngine === 'anam') {
       engine.setSpeakerMuted(true);
     } else {

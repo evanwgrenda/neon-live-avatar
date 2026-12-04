@@ -27,9 +27,9 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
     // so stop-consonants & inter-word pauses never chop barge-in speech at 44.1/48kHz.
     this.speechHangoverQuanta = Math.max(12, Math.round((0.22 * sampleRate) / 128));
     this.hangoverFrames = 0;
-    // Decaying acoustic echo-tail window covers WebRTC / Anam playback latency & room reverb
-    // after local PCM buffer drains, preventing the avatar from hearing its own closing words.
-    this.echoTailMs = typeof opts.echoTailMs === 'number' ? opts.echoTailMs : 600;
+    // Short decaying acoustic echo-tail window covers WebRTC playback tail without blocking
+    // normal user replies right after the avatar finishes speaking.
+    this.echoTailMs = typeof opts.echoTailMs === 'number' ? opts.echoTailMs : 350;
     this.echoTailTotalQuanta = Math.max(1, Math.round(((this.echoTailMs / 1000) * sampleRate) / 128));
     this.echoTailQuanta = 0;
     this.frameEnergyAcc = 0;
@@ -101,11 +101,11 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
 
     let echoThreshold = 0.008;
     if (this.speakerActive) {
-      echoThreshold = Math.min(0.06, 0.015 + this.speakerRms * 0.16);
+      echoThreshold = Math.min(0.045, 0.014 + this.speakerRms * 0.14);
     } else if (inEchoTail) {
       const decayingSpeakerRms = this.lastSpeakerRms * tailFraction;
-      const tailFloor = 0.008 + 0.018 * Math.sqrt(tailFraction);
-      echoThreshold = Math.min(0.055, tailFloor + decayingSpeakerRms * 0.14);
+      const tailFloor = 0.008 + 0.01 * Math.sqrt(tailFraction);
+      echoThreshold = Math.min(0.032, tailFloor + decayingSpeakerRms * 0.1);
     }
 
     const speechDetected = rawRms > echoThreshold;
@@ -128,8 +128,8 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
       (this.speakerActive || inEchoTail) &&
       this.hangoverFrames === 0
     ) {
-      // Softly attenuate sub-threshold residual echo without dead-cutting barge-in transients
-      targetGain = this.speakerActive ? 0.08 : 0.08 + (1 - tailFraction) * 0.12;
+      // Gently attenuate residual speaker bleed (-12dB) without silencing normal laptop speech
+      targetGain = this.speakerActive ? 0.25 : 0.35 + (1 - tailFraction) * 0.35;
       echoAttenuated = true;
     }
 

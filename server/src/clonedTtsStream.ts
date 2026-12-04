@@ -1,6 +1,38 @@
 import { GoogleGenAI, Modality } from '@google/genai';
 
 export const DEFAULT_CLONED_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+export const FALLBACK_CLONED_TTS_MODEL = 'gemini-3.8-flash-tts';
+const MODEL_RATE_LIMIT_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
+const modelCooldownUntilMs = new Map<string, number>();
+
+export function isQuotaOrRateLimitError(message: string): boolean {
+  return /429|resource_exhausted|quota|too many requests|rate[- ]?limit/i.test(message);
+}
+
+export function clearClonedTtsCooldownsForTest(): void {
+  modelCooldownUntilMs.clear();
+}
+
+function getActiveModelCooldown(model: string, now = Date.now()): number {
+  const until = modelCooldownUntilMs.get(model) ?? 0;
+  if (until <= now) {
+    modelCooldownUntilMs.delete(model);
+    return 0;
+  }
+  return until;
+}
+
+function markModelRateLimited(model: string, errorMessage: string, now = Date.now()): void {
+  let cooldownMs = MODEL_RATE_LIMIT_COOLDOWN_MS;
+  const retryMatch = /"retryDelay"\s*:\s*"(\d+)s"/i.exec(errorMessage);
+  if (retryMatch) {
+    const parsedSec = Number.parseInt(retryMatch[1]!, 10);
+    if (Number.isFinite(parsedSec) && parsedSec > 0) {
+      cooldownMs = Math.min(15 * 60 * 1000, Math.max(60_000, parsedSec * 1000));
+    }
+  }
+  modelCooldownUntilMs.set(model, now + cooldownMs);
+}
 const CLAUSE_SPLIT_MIN_BUFFER = 40;
 const CLAUSE_SPLIT_MIN_PREFIX = 22;
 const FIRST_CLAUSE_MIN_PREFIX = 18;
@@ -410,6 +442,7 @@ export interface ClonedTtsTurnSynthesizerOptions {
   apiVersion: string;
   voiceId: string;
   model?: string;
+  fallbackModel?: string;
   onAudioPcm: (pcmChunk: Buffer) => void;
   onFirstAudio: () => void;
   onTurnDrained: () => void;
@@ -439,6 +472,7 @@ export class ClonedTtsTurnSynthesizer {
   private readonly apiVersion: string;
   private readonly voiceId: string;
   private readonly model: string;
+  private readonly fallbackModel: string;
   private readonly onAudioPcm: (pcmChunk: Buffer) => void;
   private readonly onFirstAudio: () => void;
   private readonly onTurnDrained: () => void;
@@ -460,6 +494,12 @@ export class ClonedTtsTurnSynthesizer {
     this.apiVersion = options.apiVersion;
     this.voiceId = options.voiceId;
     this.model = options.model ?? DEFAULT_CLONED_TTS_MODEL;
+    this.fallbackModel =
+      options.fallbackModel !== undefined
+        ? options.fallbackModel
+        : this.model === DEFAULT_CLONED_TTS_MODEL
+          ? FALLBACK_CLONED_TTS_MODEL
+          : '';
     this.onAudioPcm = options.onAudioPcm;
     this.onFirstAudio = options.onFirstAudio;
     this.onTurnDrained = options.onTurnDrained;
@@ -473,6 +513,10 @@ export class ClonedTtsTurnSynthesizer {
 
   getModel(): string {
     return this.model;
+  }
+
+  hasEmittedAudioThisTurn(): boolean {
+    return this.emittedAnyAudioThisTurn;
   }
 
   isActive(): boolean {
@@ -522,7 +566,6 @@ export class ClonedTtsTurnSynthesizer {
   }
 
   private async runPrefetchTask(task: PrefetchedSentenceTask, genId: number): Promise<void> {
-    const framingState: PcmFramingState = { strippedHeader: false, oddByte: null };
     let polishMode = false;
     let seenSpeech = false;
     let leadSilenceCarry: Buffer = Buffer.alloc(0);
@@ -563,108 +606,162 @@ export class ClonedTtsTurnSynthesizer {
       tailCarry = Buffer.from(working.subarray(heldStart, heldEnd));
     };
 
-    try {
-      const stream = this.streamFactory({
-        apiKey: this.apiKey,
-        apiVersion: this.apiVersion,
-        model: this.model,
-        voiceId: this.voiceId,
-        text: task.sentence,
-        abortSignal: task.controller.signal,
-      });
+    const candidateModels: string[] = [];
+    const rawModels = [
+      this.model,
+      ...(this.fallbackModel && this.fallbackModel !== this.model ? [this.fallbackModel] : []),
+    ];
+    for (const candidate of rawModels) {
+      if (getActiveModelCooldown(candidate) === 0) {
+        candidateModels.push(candidate);
+      }
+    }
 
-      for await (const chunk of stream) {
+    try {
+      if (candidateModels.length === 0) {
+        task.error = `All cloned TTS models (${rawModels.join(', ')}) are temporarily rate-limited (429).`;
+        return;
+      }
+
+      let lastErrMsg: string | null = null;
+      let succeeded = false;
+
+      for (const candidateModel of candidateModels) {
         if (genId !== this.generationId || task.controller.signal.aborted) {
           break;
         }
-        const aligned = stripWavHeaderAndAlignPcm(chunk.data, framingState);
-        if (aligned.length === 0) continue;
+        let emittedAnyForAttempt = false;
+        const attemptFraming: PcmFramingState = { strippedHeader: false, oddByte: null };
+        polishMode = false;
+        seenSpeech = false;
+        leadSilenceCarry = Buffer.alloc(0);
+        tailCarry = Buffer.alloc(0);
 
-        if (!polishMode && aligned.length < MIN_POLISH_CHUNK_BYTES) {
-          pushOut(aligned);
-          continue;
-        }
-        polishMode = true;
+        try {
+          const stream = this.streamFactory({
+            apiKey: this.apiKey,
+            apiVersion: this.apiVersion,
+            model: candidateModel,
+            voiceId: this.voiceId,
+            text: task.sentence,
+            abortSignal: task.controller.signal,
+          });
 
-        if (!seenSpeech) {
-          const sampleCount = aligned.length / 2;
-          let firstActive = -1;
-          for (let i = 0; i < sampleCount; i++) {
-            if (Math.abs(aligned.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
-              firstActive = i;
+          for await (const chunk of stream) {
+            if (genId !== this.generationId || task.controller.signal.aborted) {
               break;
             }
-          }
-          if (firstActive < 0) {
-            if (maxLeadBytes > 0) {
-              const combined = Buffer.concat([leadSilenceCarry, aligned]);
-              leadSilenceCarry =
-                combined.length > maxLeadBytes
-                  ? Buffer.from(combined.subarray(combined.length - maxLeadBytes))
-                  : combined;
+            const aligned = stripWavHeaderAndAlignPcm(chunk.data, attemptFraming);
+            if (aligned.length === 0) continue;
+            emittedAnyForAttempt = true;
+
+            if (!polishMode && aligned.length < MIN_POLISH_CHUNK_BYTES) {
+              pushOut(aligned);
+              continue;
             }
-            continue;
+            polishMode = true;
+
+            if (!seenSpeech) {
+              const sampleCount = aligned.length / 2;
+              let firstActive = -1;
+              for (let i = 0; i < sampleCount; i++) {
+                if (Math.abs(aligned.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+                  firstActive = i;
+                  break;
+                }
+              }
+              if (firstActive < 0) {
+                if (maxLeadBytes > 0) {
+                  const combined = Buffer.concat([leadSilenceCarry, aligned]);
+                  leadSilenceCarry =
+                    combined.length > maxLeadBytes
+                      ? Buffer.from(combined.subarray(combined.length - maxLeadBytes))
+                      : combined;
+                }
+                continue;
+              }
+
+              seenSpeech = true;
+              const prefixLead =
+                maxLeadBytes > 0
+                  ? Buffer.concat([leadSilenceCarry, aligned.subarray(0, firstActive * 2)])
+                  : Buffer.alloc(0);
+              leadSilenceCarry = Buffer.alloc(0);
+              const trimmedLead =
+                prefixLead.length > maxLeadBytes
+                  ? prefixLead.subarray(prefixLead.length - maxLeadBytes)
+                  : prefixLead;
+
+              const speechPart = Buffer.from(aligned.subarray(firstActive * 2));
+              const fadeSamples = Math.min(EDGE_FADE_SAMPLES, Math.floor(speechPart.length / 2));
+              for (let i = 0; i < fadeSamples; i++) {
+                const idx = i * 2;
+                const s = Math.round(speechPart.readInt16LE(idx) * (i / fadeSamples));
+                speechPart.writeInt16LE(s, idx);
+              }
+
+              emitConfirmedAndHoldTail(Buffer.concat([trimmedLead, speechPart]));
+            } else {
+              emitConfirmedAndHoldTail(Buffer.concat([tailCarry, aligned]));
+            }
           }
 
-          seenSpeech = true;
-          const prefixLead =
-            maxLeadBytes > 0
-              ? Buffer.concat([leadSilenceCarry, aligned.subarray(0, firstActive * 2)])
-              : Buffer.alloc(0);
-          leadSilenceCarry = Buffer.alloc(0);
-          const trimmedLead =
-            prefixLead.length > maxLeadBytes
-              ? prefixLead.subarray(prefixLead.length - maxLeadBytes)
-              : prefixLead;
-
-          const speechPart = Buffer.from(aligned.subarray(firstActive * 2));
-          const fadeSamples = Math.min(EDGE_FADE_SAMPLES, Math.floor(speechPart.length / 2));
-          for (let i = 0; i < fadeSamples; i++) {
-            const idx = i * 2;
-            const s = Math.round(speechPart.readInt16LE(idx) * (i / fadeSamples));
-            speechPart.writeInt16LE(s, idx);
+          if (
+            polishMode &&
+            genId === this.generationId &&
+            !task.controller.signal.aborted &&
+            tailCarry.length > 0
+          ) {
+            const samples = Math.floor(tailCarry.length / 2);
+            let lastActive = -1;
+            for (let i = samples - 1; i >= 0; i--) {
+              if (Math.abs(tailCarry.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
+                lastActive = i;
+                break;
+              }
+            }
+            if (lastActive < 0) {
+              const capped = Math.min(samples, MAX_TAIL_SILENCE_SAMPLES);
+              pushOut(tailCarry.subarray(0, capped * 2));
+            } else {
+              const endSample = Math.min(samples, lastActive + 1 + MAX_TAIL_SILENCE_SAMPLES);
+              const finalBuf = Buffer.from(tailCarry.subarray(0, endSample * 2));
+              const fadeSamples = Math.min(EDGE_FADE_SAMPLES, lastActive + 1);
+              for (let i = 0; i < fadeSamples; i++) {
+                const idx = (lastActive - i) * 2;
+                const s = Math.round(finalBuf.readInt16LE(idx) * (i / fadeSamples));
+                finalBuf.writeInt16LE(s, idx);
+              }
+              pushOut(finalBuf);
+            }
           }
 
-          emitConfirmedAndHoldTail(Buffer.concat([trimmedLead, speechPart]));
-        } else {
-          emitConfirmedAndHoldTail(Buffer.concat([tailCarry, aligned]));
-        }
-      }
+          succeeded = true;
+          break;
+        } catch (err) {
+          if (genId !== this.generationId || task.controller.signal.aborted) {
+            break;
+          }
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const safeMsg = this.apiKey ? rawMsg.split(this.apiKey).join('[REDACTED]') : rawMsg;
+          lastErrMsg = safeMsg;
 
-      if (
-        polishMode &&
-        genId === this.generationId &&
-        !task.controller.signal.aborted &&
-        tailCarry.length > 0
-      ) {
-        const samples = Math.floor(tailCarry.length / 2);
-        let lastActive = -1;
-        for (let i = samples - 1; i >= 0; i--) {
-          if (Math.abs(tailCarry.readInt16LE(i * 2)) >= PCM_SILENCE_ABS_THRESHOLD) {
-            lastActive = i;
+          if (isQuotaOrRateLimitError(safeMsg)) {
+            markModelRateLimited(candidateModel, safeMsg);
+            console.warn(
+              `[neon-live-avatar] Cloned TTS model "${candidateModel}" rate-limited (429); trying fallback.`
+            );
+          }
+
+          if (emittedAnyForAttempt) {
+            // Partial audio already emitted for this sentence; don't duplicate from start
             break;
           }
         }
-        if (lastActive < 0) {
-          const capped = Math.min(samples, MAX_TAIL_SILENCE_SAMPLES);
-          pushOut(tailCarry.subarray(0, capped * 2));
-        } else {
-          const endSample = Math.min(samples, lastActive + 1 + MAX_TAIL_SILENCE_SAMPLES);
-          const finalBuf = Buffer.from(tailCarry.subarray(0, endSample * 2));
-          const fadeSamples = Math.min(EDGE_FADE_SAMPLES, lastActive + 1);
-          for (let i = 0; i < fadeSamples; i++) {
-            const idx = (lastActive - i) * 2;
-            const s = Math.round(finalBuf.readInt16LE(idx) * (i / fadeSamples));
-            finalBuf.writeInt16LE(s, idx);
-          }
-          pushOut(finalBuf);
-        }
       }
-    } catch (err) {
-      if (genId === this.generationId && !task.controller.signal.aborted) {
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        const safeMsg = this.apiKey ? rawMsg.split(this.apiKey).join('[REDACTED]') : rawMsg;
-        task.error = safeMsg;
+
+      if (!succeeded && lastErrMsg && genId === this.generationId && !task.controller.signal.aborted) {
+        task.error = lastErrMsg;
       }
     } finally {
       task.done = true;
@@ -787,8 +884,11 @@ export class ClonedTtsTurnSynthesizer {
 
         if (task.error) {
           console.warn(`[neon-live-avatar] Cloned TTS stream warning (${this.model}): ${task.error}`);
-          if (!this.emittedAnyAudioThisTurn && this.taskQueue.length === 0) {
+          if (!this.emittedAnyAudioThisTurn) {
             this.onError?.(task.error);
+            if (genId !== this.generationId) {
+              return;
+            }
           }
         }
       }
