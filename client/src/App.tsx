@@ -145,6 +145,9 @@ export function App() {
   const initializedDefaultsRef = useRef<boolean>(false);
   const activeSessionEngineRef = useRef<AvatarEngine>('local-webgl');
   const pendingPromptRef = useRef<string | null>(null);
+  const pendingAnamPcmRef = useRef<ArrayBuffer[]>([]);
+  const pendingAnamTurnCompleteRef = useRef<boolean>(false);
+  const sessionStartEpochRef = useRef<number>(0);
 
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   if (!audioEngineRef.current) {
@@ -168,7 +171,10 @@ export function App() {
         setAnamConnectionState(state);
         setAnamStatusDetail(detail);
         audioEngineRef.current?.setSpeakerMuted(
-          shouldMuteLocalSpeaker(activeSessionEngineRef.current, state === 'streaming'),
+          shouldMuteLocalSpeaker(
+            activeSessionEngineRef.current,
+            state === 'streaming' || state === 'connecting',
+          ),
         );
       },
       onClosed: () => {
@@ -252,12 +258,22 @@ export function App() {
     }
   }, [pathname, publicVisitorMode]);
 
-  // Keep local speaker muting strictly synchronized with Anam WebRTC streaming
+  // Keep local speaker muting strictly synchronized with Anam WebRTC connecting/streaming
   useEffect(() => {
     audioEngineRef.current?.setSpeakerMuted(
-      shouldMuteLocalSpeaker(selectedAvatarEngine, anamConnectionState === 'streaming'),
+      shouldMuteLocalSpeaker(
+        selectedAvatarEngine,
+        anamConnectionState === 'streaming' || anamConnectionState === 'connecting',
+      ),
     );
   }, [selectedAvatarEngine, anamConnectionState]);
+
+  // Preload @anam-ai/js-sdk as soon as Anam is selected so Start Conversation skips cold chunk fetch
+  useEffect(() => {
+    if (selectedAvatarEngine === 'anam') {
+      anamEngineRef.current?.preloadSdk();
+    }
+  }, [selectedAvatarEngine]);
 
   // Cleanup audio, Anam WebRTC, Google video, & socket on unmount
   useEffect(() => {
@@ -347,6 +363,8 @@ export function App() {
           break;
 
         case 'interrupted': {
+          pendingAnamPcmRef.current = [];
+          pendingAnamTurnCompleteRef.current = false;
           const flushMs = engine?.flushPlayback() ?? 0;
           anamEngineRef.current?.interrupt();
           if (activeSessionEngineRef.current === 'google-live-avatar') {
@@ -367,7 +385,13 @@ export function App() {
         }
 
         case 'turn.complete':
-          anamEngineRef.current?.endAudioSequence();
+          if (activeSessionEngineRef.current === 'anam' && !anamEngineRef.current?.isStreaming()) {
+            if (pendingAnamPcmRef.current.length > 0) {
+              pendingAnamTurnCompleteRef.current = true;
+            }
+          } else {
+            anamEngineRef.current?.endAudioSequence();
+          }
           setTranscript((prev) =>
             prev.map((item, idx) =>
               idx === prev.length - 1 && !item.finished ? { ...item, finished: true } : item,
@@ -385,6 +409,8 @@ export function App() {
           break;
 
         case 'error':
+          pendingAnamPcmRef.current = [];
+          pendingAnamTurnCompleteRef.current = false;
           engine?.flushPlayback();
           anamEngineRef.current?.interrupt();
           setErrorBanner({ code: msg.code, message: msg.message });
@@ -409,7 +435,10 @@ export function App() {
 
   const stopConversation = useCallback(() => {
     trackNeonEvent('stop_conversation', activeModel ?? 'live');
+    sessionStartEpochRef.current += 1;
     pendingPromptRef.current = null;
+    pendingAnamPcmRef.current = [];
+    pendingAnamTurnCompleteRef.current = false;
     wsRef.current?.disconnect(true);
     wsRef.current = null;
     void anamEngineRef.current?.disconnect();
@@ -461,37 +490,12 @@ export function App() {
     setSessionActive(true);
     setTtfbMs(null);
 
-    try {
-      await engine.ensureAudioGraph();
-    } catch (err) {
-      pendingPromptRef.current = null;
-      setErrorBanner({
-        code: 'AUDIO_INIT_ERROR',
-        message: err instanceof Error ? err.message : 'Unable to initialize Web Audio playback.',
-      });
-      setSessionActive(false);
-      setSessionState('error');
-      return;
-    }
-
-    // For Anam.ai engine, establish WebRTC video stream first so audio routes cleanly with zero double audio
+    // Pre-mute local speaker immediately for Anam so parallel WebSocket audio never plays double
+    const startEpoch = ++sessionStartEpochRef.current;
+    pendingAnamPcmRef.current = [];
+    pendingAnamTurnCompleteRef.current = false;
     if (chosenEngine === 'anam') {
-      try {
-        await anamEngineRef.current?.connect(ANAM_VIDEO_ELEMENT_ID, {
-          ...(anamAvatarIdOverride.trim() ? { avatarId: anamAvatarIdOverride.trim() } : {}),
-        });
-        engine.setSpeakerMuted(true);
-      } catch (err) {
-        pendingPromptRef.current = null;
-        engine.setSpeakerMuted(false);
-        const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
-        const message =
-          err instanceof Error ? err.message : 'Unable to connect Anam.ai WebRTC avatar.';
-        setErrorBanner({ code, message });
-        setSessionActive(false);
-        setSessionState('idle');
-        return;
-      }
+      engine.setSpeakerMuted(true);
     } else {
       engine.setSpeakerMuted(false);
       googleVideoEngineRef.current?.reset();
@@ -500,30 +504,105 @@ export function App() {
       }
     }
 
-    // Attempt microphone capture with AEC/NS/AGC (still allow live text turns if mic permission is denied)
-    try {
-      await engine.startMicrophone();
-      engine.setEchoGuard(echoGuard);
-      engine.setMuted(false);
-      setMicMuted(false);
-    } catch (err) {
+    // Parallelize AudioGraph init, Anam WebRTC connect, and microphone capture simultaneously
+    // while immediately establishing the Gemini Live WebSocket handshake.
+    let audioReady = true;
+    let anamFailed = false;
+    const audioGraphPromise = engine.ensureAudioGraph().catch((err: unknown) => {
+      audioReady = false;
+      pendingPromptRef.current = null;
+      pendingAnamPcmRef.current = [];
+      pendingAnamTurnCompleteRef.current = false;
+      if (startEpoch !== sessionStartEpochRef.current) return;
       setErrorBanner({
-        code: 'MIC_UNAVAILABLE',
-        message:
-          err instanceof Error
-            ? `Microphone unavailable (${err.message}). Connected in listen + text-turn mode.`
-            : 'Microphone unavailable. Connected in listen + text-turn mode.',
+        code: 'AUDIO_INIT_ERROR',
+        message: err instanceof Error ? err.message : 'Unable to initialize Web Audio playback.',
       });
-    }
+      setSessionActive(false);
+      setSessionState('error');
+    });
+
+    const anamConnectPromise =
+      chosenEngine === 'anam'
+        ? anamEngineRef.current
+            ?.connect(ANAM_VIDEO_ELEMENT_ID, {
+              ...(anamAvatarIdOverride.trim() ? { avatarId: anamAvatarIdOverride.trim() } : {}),
+            })
+            .then(() => {
+              if (startEpoch !== sessionStartEpochRef.current) {
+                void anamEngineRef.current?.disconnect();
+                return false;
+              }
+              // Flush any early Gemini Live PCM chunks buffered while WebRTC finished negotiating
+              const queued = pendingAnamPcmRef.current;
+              const hadTurnComplete = pendingAnamTurnCompleteRef.current;
+              pendingAnamPcmRef.current = [];
+              pendingAnamTurnCompleteRef.current = false;
+              if (activeSessionEngineRef.current === 'anam' && anamEngineRef.current?.isStreaming()) {
+                for (const chunk of queued) {
+                  anamEngineRef.current.pushAudioChunk(chunk);
+                }
+                if (hadTurnComplete) {
+                  anamEngineRef.current.endAudioSequence();
+                }
+              }
+              return true;
+            })
+            .catch((err: unknown) => {
+              anamFailed = true;
+              pendingPromptRef.current = null;
+              pendingAnamPcmRef.current = [];
+              pendingAnamTurnCompleteRef.current = false;
+              if (startEpoch !== sessionStartEpochRef.current) return false;
+              wsRef.current?.disconnect(true);
+              wsRef.current = null;
+              engine.setSpeakerMuted(false);
+              engine.stopMicrophone();
+              const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
+              const message =
+                err instanceof Error ? err.message : 'Unable to connect Anam.ai WebRTC avatar.';
+              setErrorBanner({ code, message });
+              setSessionActive(false);
+              setSessionState('idle');
+              return false;
+            })
+        : Promise.resolve(true);
+
+    const micPromise = audioGraphPromise.then(async () => {
+      if (!audioReady || anamFailed || startEpoch !== sessionStartEpochRef.current) return;
+      try {
+        await engine.startMicrophone();
+        if (anamFailed || startEpoch !== sessionStartEpochRef.current) {
+          engine.stopMicrophone();
+          return;
+        }
+        engine.setEchoGuard(echoGuard);
+        engine.setMuted(false);
+        setMicMuted(false);
+      } catch (err) {
+        if (anamFailed || startEpoch !== sessionStartEpochRef.current) return;
+        setErrorBanner({
+          code: 'MIC_UNAVAILABLE',
+          message:
+            err instanceof Error
+              ? `Microphone unavailable (${err.message}). Connected in listen + text-turn mode.`
+              : 'Microphone unavailable. Connected in listen + text-turn mode.',
+        });
+      }
+    });
+
+    await audioGraphPromise;
+    if (!audioReady || anamFailed || startEpoch !== sessionStartEpochRef.current) return;
 
     const client = new LiveSessionClient({
       onServerMessage: handleServerMessage,
       onAudioChunk: (pcm24k, receivedAtMs) => {
-        if (
-          activeSessionEngineRef.current === 'anam' &&
-          anamEngineRef.current?.isStreaming()
-        ) {
-          anamEngineRef.current.pushAudioChunk(pcm24k);
+        if (activeSessionEngineRef.current === 'anam') {
+          if (anamEngineRef.current?.isStreaming()) {
+            anamEngineRef.current.pushAudioChunk(pcm24k);
+          } else if (pendingAnamPcmRef.current.length < 64) {
+            pendingAnamPcmRef.current.push(pcm24k.slice(0));
+          }
         }
         // Always feed AnalyserNode (speaker muted automatically during Anam WebRTC) for halo & RMS
         engine.enqueuePcm24k(pcm24k.slice(0), receivedAtMs);
@@ -533,6 +612,8 @@ export function App() {
       },
       onClose: () => {
         pendingPromptRef.current = null;
+        pendingAnamPcmRef.current = [];
+        pendingAnamTurnCompleteRef.current = false;
         void anamEngineRef.current?.disconnect();
         setAnamConnectionState('idle');
         googleVideoEngineRef.current?.reset();
@@ -564,6 +645,8 @@ export function App() {
       ),
       autoGreet: shouldAutoGreetOnStart(pendingPromptRef.current),
     });
+
+    await Promise.all([anamConnectPromise, micPromise]);
   }, [
     anamAvatarIdOverride,
     echoGuard,
@@ -581,6 +664,8 @@ export function App() {
 
   const handleManualInterrupt = useCallback(() => {
     if (!sessionActive) return;
+    pendingAnamPcmRef.current = [];
+    pendingAnamTurnCompleteRef.current = false;
     const flushMs = audioEngineRef.current?.flushPlayback() ?? 0;
     anamEngineRef.current?.interrupt();
     if (activeSessionEngineRef.current === 'google-live-avatar') {

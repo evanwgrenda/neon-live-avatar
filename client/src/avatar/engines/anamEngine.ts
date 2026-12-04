@@ -20,6 +20,19 @@ export interface AnamEngineCallbacks {
  * streams photorealistic WebRTC video into `<video>`, and pipes Gemini 4 Live
  * 24kHz signed 16-bit LE mono PCM chunks directly into `AgentAudioInputStream`.
  */
+type AnamSdkModule = typeof import('@anam-ai/js-sdk');
+let cachedAnamSdkPromise: Promise<AnamSdkModule> | null = null;
+
+function loadAnamSdk(): Promise<AnamSdkModule> {
+  if (!cachedAnamSdkPromise) {
+    cachedAnamSdkPromise = import('@anam-ai/js-sdk').catch((err) => {
+      cachedAnamSdkPromise = null;
+      throw err;
+    });
+  }
+  return cachedAnamSdkPromise;
+}
+
 export class AnamAvatarEngine {
   private readonly callbacks: AnamEngineCallbacks;
   private client: AnamClient | null = null;
@@ -31,6 +44,10 @@ export class AnamAvatarEngine {
 
   constructor(callbacks: AnamEngineCallbacks = {}) {
     this.callbacks = callbacks;
+  }
+
+  public preloadSdk(): void {
+    void loadAnamSdk().catch(() => undefined);
   }
 
   public isStreaming(): boolean {
@@ -50,10 +67,16 @@ export class AnamAvatarEngine {
 
     this.callbacks.onStateChange?.('connecting', 'Requesting ephemeral Anam session token…');
 
+    // Overlap dynamic @anam-ai/js-sdk chunk fetch/parse with the server token HTTP round-trip
+    const sdkPromise = loadAnamSdk();
+    const tokenPromise = requestAnamSessionToken(tokenRequest);
+
     let tokenRes: AnamSessionTokenResponse;
     try {
-      tokenRes = await requestAnamSessionToken(tokenRequest);
+      tokenRes = await tokenPromise;
     } catch (err) {
+      // Prevent unhandled rejection if SDK load also fails
+      void sdkPromise.catch(() => undefined);
       if (epoch !== this.connectEpoch) {
         throw err;
       }
@@ -72,7 +95,7 @@ export class AnamAvatarEngine {
 
     this.callbacks.onStateChange?.('connecting', 'Connecting Anam WebRTC avatar stream…');
 
-    const { AnamEvent, createClient } = await import('@anam-ai/js-sdk');
+    const { AnamEvent, createClient } = await sdkPromise;
     if (epoch !== this.connectEpoch) {
       return tokenRes;
     }
