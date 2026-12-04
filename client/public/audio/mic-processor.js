@@ -20,9 +20,18 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
     this.echoGuardEnabled = true;
     this.speakerActive = false;
     this.speakerRms = 0;
+    this.lastSpeakerRms = 0;
     this.muted = false;
     this.currentGain = 1.0;
+    // Compute speech hangover dynamically from actual hardware sampleRate (~220ms holdover)
+    // so stop-consonants & inter-word pauses never chop barge-in speech at 44.1/48kHz.
+    this.speechHangoverQuanta = Math.max(12, Math.round((0.22 * sampleRate) / 128));
     this.hangoverFrames = 0;
+    // Decaying acoustic echo-tail window covers WebRTC / Anam playback latency & room reverb
+    // after local PCM buffer drains, preventing the avatar from hearing its own closing words.
+    this.echoTailMs = typeof opts.echoTailMs === 'number' ? opts.echoTailMs : 600;
+    this.echoTailTotalQuanta = Math.max(1, Math.round(((this.echoTailMs / 1000) * sampleRate) / 128));
+    this.echoTailQuanta = 0;
     this.frameEnergyAcc = 0;
     this.frameCountAcc = 0;
 
@@ -30,14 +39,36 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'playback-state') {
-        this.speakerActive = Boolean(msg.active);
-        this.speakerRms = typeof msg.rms === 'number' ? msg.rms : 0;
+        const nextActive = Boolean(msg.active);
+        const nextRms = typeof msg.rms === 'number' ? msg.rms : 0;
+        if (nextActive) {
+          this.speakerActive = true;
+          this.speakerRms = nextRms;
+          this.lastSpeakerRms = Math.max(this.lastSpeakerRms * 0.75, nextRms, 0.04);
+          this.echoTailQuanta = this.echoTailTotalQuanta;
+        } else {
+          if (this.speakerActive) {
+            this.echoTailQuanta = this.echoTailTotalQuanta;
+          }
+          this.speakerActive = false;
+          this.speakerRms = 0;
+        }
       } else if (msg.type === 'config') {
         if (typeof msg.echoGuardEnabled === 'boolean') {
           this.echoGuardEnabled = msg.echoGuardEnabled;
         }
         if (typeof msg.muted === 'boolean') {
           this.muted = msg.muted;
+        }
+        if (typeof msg.echoTailMs === 'number' && Number.isFinite(msg.echoTailMs) && msg.echoTailMs >= 0) {
+          this.echoTailMs = msg.echoTailMs;
+          this.echoTailTotalQuanta = Math.max(
+            1,
+            Math.round(((this.echoTailMs / 1000) * sampleRate) / 128),
+          );
+          if (this.echoTailQuanta > this.echoTailTotalQuanta) {
+            this.echoTailQuanta = this.echoTailTotalQuanta;
+          }
         }
       }
     };
@@ -60,16 +91,30 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
     }
     const rawRms = Math.sqrt(sumSq / len);
 
-    // Compute adaptive barge-in threshold when speaker output is active.
-    // Browser AEC already removes most speaker audio; this softens residual echo
-    // below the adaptive floor while passing true user speech immediately.
-    const echoThreshold = this.speakerActive
-      ? Math.min(0.06, 0.015 + this.speakerRms * 0.16)
-      : 0.008;
+    // Compute adaptive barge-in threshold during active speaker playback AND the decaying
+    // post-playback acoustic tail (critical for Anam WebRTC audio buffered after local PCM drain).
+    const inEchoTail = !this.speakerActive && this.echoTailQuanta > 0;
+    const tailFraction = inEchoTail ? this.echoTailQuanta / this.echoTailTotalQuanta : 0;
+    if (inEchoTail) {
+      this.echoTailQuanta--;
+    }
+
+    let echoThreshold = 0.008;
+    if (this.speakerActive) {
+      echoThreshold = Math.min(0.06, 0.015 + this.speakerRms * 0.16);
+    } else if (inEchoTail) {
+      const decayingSpeakerRms = this.lastSpeakerRms * tailFraction;
+      const tailFloor = 0.008 + 0.018 * Math.sqrt(tailFraction);
+      echoThreshold = Math.min(0.055, tailFloor + decayingSpeakerRms * 0.14);
+    }
 
     const speechDetected = rawRms > echoThreshold;
     if (speechDetected) {
-      this.hangoverFrames = 14; // ~180ms holdover at 128-sample / 16kHz-48kHz cadence
+      this.hangoverFrames = this.speechHangoverQuanta;
+      if (inEchoTail) {
+        // Real user speech takes the floor immediately out of the echo tail
+        this.echoTailQuanta = 0;
+      }
     } else if (this.hangoverFrames > 0) {
       this.hangoverFrames--;
     }
@@ -78,14 +123,18 @@ class MicCaptureProcessor extends AudioWorkletProcessor {
     let echoAttenuated = false;
     if (this.muted) {
       targetGain = 0.0;
-    } else if (this.echoGuardEnabled && this.speakerActive && this.hangoverFrames === 0) {
+    } else if (
+      this.echoGuardEnabled &&
+      (this.speakerActive || inEchoTail) &&
+      this.hangoverFrames === 0
+    ) {
       // Softly attenuate sub-threshold residual echo without dead-cutting barge-in transients
-      targetGain = 0.08;
+      targetGain = this.speakerActive ? 0.08 : 0.08 + (1 - tailFraction) * 0.12;
       echoAttenuated = true;
     }
 
-    // Smooth gain transition to avoid clicks on barge-in
-    const gainCoeff = targetGain > this.currentGain ? 0.55 : 0.18;
+    // Fast clickless attack on barge-in (~5ms) and smooth release into echo guard
+    const gainCoeff = targetGain > this.currentGain ? 0.72 : 0.18;
     this.currentGain += (targetGain - this.currentGain) * gainCoeff;
 
     // Anti-aliased downsampling via box-filtered interpolation to 16kHz

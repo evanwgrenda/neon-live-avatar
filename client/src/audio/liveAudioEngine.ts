@@ -67,6 +67,7 @@ export class LiveAudioEngine {
   private outputSampleRate = OUTPUT_SAMPLE_RATE;
   private engineMode: 'audio-worklet' | 'scheduled-buffer' = 'audio-worklet';
   private echoGuardEnabled = true;
+  private echoTailMs = 600;
   private micMuted = false;
   private speakerMuted = false;
   private aecEnabled = false;
@@ -257,12 +258,14 @@ export class LiveAudioEngine {
         processorOptions: {
           targetSampleRate: INPUT_SAMPLE_RATE,
           frameSamples: 320, // 20ms @ 16kHz
+          echoTailMs: this.echoTailMs,
         },
       });
 
       this.micWorklet.port.postMessage({
         type: 'config',
         echoGuardEnabled: this.echoGuardEnabled,
+        echoTailMs: this.echoTailMs,
         muted: this.micMuted,
       });
 
@@ -342,6 +345,15 @@ export class LiveAudioEngine {
     this.micWorklet?.port.postMessage({
       type: 'config',
       echoGuardEnabled: enabled,
+    });
+  }
+
+  public setEchoTailMs(tailMs: number): void {
+    const safeMs = Number.isFinite(tailMs) && tailMs >= 0 ? Math.round(tailMs) : 600;
+    this.echoTailMs = safeMs;
+    this.micWorklet?.port.postMessage({
+      type: 'config',
+      echoTailMs: safeMs,
     });
   }
 

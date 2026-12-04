@@ -491,9 +491,11 @@ export function App() {
     setTtfbMs(null);
 
     // Pre-mute local speaker immediately for Anam so parallel WebSocket audio never plays double
+    // and extend the mic acoustic echo-tail window to match Anam WebRTC's buffered video/audio tail.
     const startEpoch = ++sessionStartEpochRef.current;
     pendingAnamPcmRef.current = [];
     pendingAnamTurnCompleteRef.current = false;
+    engine.setEchoTailMs(chosenEngine === 'anam' ? 650 : 320);
     if (chosenEngine === 'anam') {
       engine.setSpeakerMuted(true);
     } else {
