@@ -200,6 +200,7 @@ export class GeminiLiveBridge {
 
   private readyEmitted = false;
   private stopping = false;
+  private autoGreet = false;
   private turnFirstMediaSent = false;
   private liveTurnInProgress = false;
   private lastUserActivityAt: number | null = null;
@@ -253,6 +254,47 @@ export class GeminiLiveBridge {
       outputSampleRate: OUTPUT_SAMPLE_RATE,
     });
     this.setState('listening');
+    this.triggerAutoGreetIfReady();
+  }
+
+  private triggerAutoGreetIfReady(): void {
+    if (!this.autoGreet || !this.readyEmitted || !this.session || this.stopping) {
+      return;
+    }
+
+    this.autoGreet = false;
+    this.suppressGenerationAudio = false;
+    this.turnFirstMediaSent = false;
+    this.liveTurnInProgress = true;
+    this.lastUserActivityAt = Date.now();
+    this.setState('thinking');
+
+    // Silent opening trigger — intentionally does NOT emit `transcript.input` so Live Transcript
+    // shows only Evan's natural spoken intro (zero fake "YOU:" bubble).
+    try {
+      this.session.sendClientContent({
+        turns: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: 'A visitor just clicked Start Conversation. Greet them warmly with your brief 1-2 sentence opening intro now.',
+              },
+            ],
+          },
+        ],
+        turnComplete: true,
+      });
+    } catch (err) {
+      this.liveTurnInProgress = false;
+      const message = err instanceof Error ? err.message : 'Failed to trigger opening greeting.';
+      this.setState('error');
+      this.sink.sendJson({
+        type: 'error',
+        code: 'TEXT_SEND_FAILED',
+        message,
+      });
+    }
   }
 
   async start(startConfig?: SessionStartConfig): Promise<void> {
@@ -261,6 +303,7 @@ export class GeminiLiveBridge {
     }
 
     this.stopping = false;
+    this.autoGreet = Boolean(startConfig?.autoGreet);
     this.readyEmitted = false;
     this.turnFirstMediaSent = false;
     this.liveTurnInProgress = false;
@@ -553,6 +596,9 @@ export class GeminiLiveBridge {
         this.captureConsentSignature(setupComplete.voiceConsentSignature?.signature);
         this.emitReadyIfNeeded();
       }
+      // If `setupComplete` arrived via `onmessage` before `sessionFactory` resolved,
+      // `this.session` was still null during `emitReadyIfNeeded()` — fire the one-shot autoGreet now.
+      this.triggerAutoGreetIfReady();
     } catch (err) {
       if (this.stopping || retriedWithFallback) return;
       const rawMessage = err instanceof Error ? err.message : String(err);
@@ -904,6 +950,7 @@ export class GeminiLiveBridge {
 
   stop(): void {
     this.stopping = true;
+    this.autoGreet = false;
     this.clonedTts?.stop();
     this.clonedTts = null;
     const active = this.session;

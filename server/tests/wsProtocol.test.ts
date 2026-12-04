@@ -395,4 +395,61 @@ describe('WebSocket /ws/live protocol, Gemini 4 Live config, and barge-in handli
     await new Promise((r) => setTimeout(r, 40));
     expect(closedCount).toBe(1);
   });
+
+  it('triggers a one-shot silent opening intro when autoGreet is true (zero transcript.input) and stays silent when false or omitted', async () => {
+    const sentClientContents: unknown[] = [];
+
+    // Simulate real @google/genai timing where setupComplete arrives inside onmessage BEFORE sessionFactory resolves
+    const sessionFactory: LiveSessionFactory = async (req) => {
+      req.callbacks.onmessage({ setupComplete: {} } as LiveServerMessage);
+      return {
+        sendRealtimeInput: () => {},
+        sendClientContent: (payload) => {
+          sentClientContents.push(payload);
+        },
+        close: () => {},
+      };
+    };
+
+    const config = loadConfig({
+      ...process.env,
+      GEMINI_API_KEY: 'test-key-autogreet',
+      GEMINI_REPLICATED_VOICE_ID: '',
+      GCP_SECRET_MANAGER_ENABLED: 'false',
+      PUBLIC_VISITOR_MODE: 'true',
+      UPLOADS_DIR: makeTempDir(),
+    });
+
+    const server = createAvatarServer({ config, sessionFactory });
+    servers.push(server);
+    const { port } = await server.start(0, '127.0.0.1');
+
+    const client = await connectWs(`ws://127.0.0.1:${port}/ws/live`);
+    await client.waitForJson((m) => m.type === 'state' && m.state === 'idle');
+
+    // 1. autoGreet: true -> triggers silent sendClientContent immediately after session.ready with ZERO transcript.input
+    client.sendJson({ type: 'session.start', config: { autoGreet: true } });
+    await client.waitForJson((m) => m.type === 'session.ready');
+    await client.waitForJson((m) => m.type === 'state' && m.state === 'thinking');
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(sentClientContents.length).toBe(1);
+    expect(JSON.stringify(sentClientContents[0])).toContain('Start Conversation');
+    expect(client.jsonMessages.some((m) => m.type === 'transcript.input')).toBe(false);
+
+    // 2. autoGreet: false -> MUST NOT trigger unsolicited intro (even in Public Visitor Mode)
+    client.sendJson({ type: 'session.stop' });
+    await new Promise((r) => setTimeout(r, 20));
+    const countBeforeFalse = sentClientContents.length;
+    client.sendJson({ type: 'session.start', config: { autoGreet: false } });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sentClientContents.length).toBe(countBeforeFalse);
+
+    // 3. omitted autoGreet -> MUST NOT trigger unsolicited intro
+    client.sendJson({ type: 'session.stop' });
+    await new Promise((r) => setTimeout(r, 20));
+    client.sendJson({ type: 'session.start' });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sentClientContents.length).toBe(countBeforeFalse);
+  });
 });

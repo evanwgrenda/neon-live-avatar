@@ -295,6 +295,7 @@ export interface SessionStartConfig {
   avatarEngine?: AvatarEngine;
   googleAvatarMode?: GoogleAvatarMode;
   googleAvatarName?: string;
+  autoGreet?: boolean;
 }
 
 /**

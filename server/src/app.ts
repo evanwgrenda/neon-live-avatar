@@ -925,6 +925,9 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
                 useVoiceSample: voiceState.voiceReplicationReady,
                 googleAvatarMode: config.googleLiveAvatarMode,
                 googleAvatarName: config.googleLiveAvatarName,
+                ...(typeof parsed.config?.autoGreet === 'boolean'
+                  ? { autoGreet: parsed.config.autoGreet }
+                  : {}),
               }
             : parsed.config;
 
