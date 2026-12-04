@@ -34,7 +34,7 @@ import {
   type EnrollReplicatedVoiceFn,
 } from '../src/voiceEnrollment.js';
 import { resolveVoiceConfig } from '../src/voiceResolver.js';
-import { describeWavMismatch, parseWavHeader } from '../src/wavUtils.js';
+import { describeWavMismatch, parseWavHeader, parseWavHeaderFromFile } from '../src/wavUtils.js';
 
 const servers: AvatarServerInstance[] = [];
 const sockets: WebSocket[] = [];
@@ -752,5 +752,69 @@ describe('Anam.ai Audio Passthrough Session Token Broker', () => {
         enableAudioPassthrough: true,
       },
     });
+  });
+});
+
+describe('Fast WAV header slice reader and MediaStore cache coherence', () => {
+  it('parses full duration accurately from 4KB slice and falls back when metadata exceeds 4KB', () => {
+    const dir = makeTempDir();
+
+    // 1. Standard 3-second WAV (~144KB) — parsed solely from 4KB header probe
+    const largeWav = makeWavBuffer({ durationSec: 3.0 });
+    const largePath = path.join(dir, 'large.wav');
+    fs.writeFileSync(largePath, largeWav);
+    const sliceParsed = parseWavHeaderFromFile(largePath);
+    const fullParsed = parseWavHeader(largeWav);
+    expect(sliceParsed).toEqual(fullParsed);
+    expect(sliceParsed?.durationSec).toBe(3);
+
+    // 2. Oversized 6KB leading JUNK metadata before `data` — triggers automatic full-file fallback
+    const junkSize = 6144;
+    const dataSize = 24000 * 2 * 1; // 1.0s
+    const totalSize = 44 + 8 + junkSize + dataSize;
+    const padded = Buffer.alloc(totalSize);
+    padded.write('RIFF', 0, 'ascii');
+    padded.writeUInt32LE(totalSize - 8, 4);
+    padded.write('WAVE', 8, 'ascii');
+    padded.write('fmt ', 12, 'ascii');
+    padded.writeUInt32LE(16, 16);
+    padded.writeUInt16LE(1, 20);
+    padded.writeUInt16LE(1, 22);
+    padded.writeUInt32LE(24000, 24);
+    padded.writeUInt32LE(48000, 28);
+    padded.writeUInt16LE(2, 32);
+    padded.writeUInt16LE(16, 34);
+    padded.write('JUNK', 36, 'ascii');
+    padded.writeUInt32LE(junkSize, 40);
+    padded.write('data', 44 + junkSize, 'ascii');
+    padded.writeUInt32LE(dataSize, 48 + junkSize);
+
+    const paddedPath = path.join(dir, 'padded.wav');
+    fs.writeFileSync(paddedPath, padded);
+    const fallbackParsed = parseWavHeaderFromFile(paddedPath);
+    expect(fallbackParsed).toEqual(parseWavHeader(padded));
+    expect(fallbackParsed?.durationSec).toBe(1);
+    expect(fallbackParsed?.isGeminiVoiceCloneCompatible).toBe(true);
+  });
+
+  it('invalidates MediaStore cached WAV metadata immediately on replace and reset', () => {
+    const dir = makeTempDir();
+    const store = new MediaStore({
+      uploadsDir: dir,
+      defaultHeadshotPath: DEFAULT_HEADSHOT_PATH,
+    });
+
+    store.saveVoiceSample(makeWavBuffer({ durationSec: 1.5 }));
+    expect(store.getActiveVoiceSample()?.wavInfo?.durationSec).toBe(1.5);
+    // Warm cache hit
+    expect(store.getActiveVoiceSample()?.wavInfo?.durationSec).toBe(1.5);
+
+    // Replace with new duration — must immediately reflect 2.5s
+    store.saveVoiceSample(makeWavBuffer({ durationSec: 2.5 }));
+    expect(store.getActiveVoiceSample()?.wavInfo?.durationSec).toBe(2.5);
+
+    // Reset — must return null immediately
+    store.resetVoiceSample();
+    expect(store.getActiveVoiceSample()).toBeNull();
   });
 });
