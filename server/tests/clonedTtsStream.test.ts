@@ -163,6 +163,58 @@ describe('Hybrid Cloned TTS Stream (sentence chunker, WAV/PCM framing, barge-in)
     expect(Buffer.concat(bargeAudio)).toEqual(Buffer.from([9, 9]));
   });
 
+  it('prefetches subsequent sentences concurrently while preserving strict PCM ordering and aborting all prefetches on barge-in', async () => {
+    const startOrder: string[] = [];
+    const emittedMarkers: number[] = [];
+    const abortedSentences: string[] = [];
+    let drained = false;
+
+    const pipelinedFactory: ClonedTtsStreamFactory = async function* (req) {
+      startOrder.push(req.text);
+      req.abortSignal.addEventListener('abort', () => abortedSentences.push(req.text));
+      // Sentence 2 finishes its simulated network TTFB faster than Sentence 1 to verify strict ordering
+      const delay = req.text.startsWith('One') ? 45 : 10;
+      await new Promise((r) => setTimeout(r, delay));
+      if (req.abortSignal.aborted) return;
+      const marker = req.text.startsWith('One') ? 1 : 2;
+      yield { data: Buffer.from([marker, 0]), mimeType: 'audio/l16; rate=24000; channels=1' };
+      await new Promise((r) => setTimeout(r, 10));
+      if (req.abortSignal.aborted) return;
+      yield { data: Buffer.from([marker, 1]), mimeType: 'audio/l16; rate=24000; channels=1' };
+    };
+
+    const synth = new ClonedTtsTurnSynthesizer({
+      apiKey: 'test-key',
+      apiVersion: 'v1beta',
+      voiceId: 'voice_evan_test_01',
+      streamFactory: pipelinedFactory,
+      onFirstAudio: () => {},
+      onAudioPcm: (chunk) => emittedMarkers.push(chunk[0]!),
+      onTurnDrained: () => {
+        drained = true;
+      },
+    });
+
+    synth.pushTextDelta('One first sentence. Two second sentence.');
+    synth.markLiveTurnComplete();
+
+    // Wait 15ms — Sentence 2 should ALREADY have been prefetched while Sentence 1 is still waiting!
+    await new Promise((r) => setTimeout(r, 15));
+    expect(startOrder).toEqual(['One first sentence.', 'Two second sentence.']);
+
+    await new Promise((r) => setTimeout(r, 90));
+    expect(emittedMarkers).toEqual([1, 1, 2, 2]);
+    expect(drained).toBe(true);
+
+    // Verify interrupt aborts BOTH active and prefetched streams simultaneously
+    synth.pushTextDelta('One slow. Two prefetched.');
+    synth.markLiveTurnComplete();
+    await new Promise((r) => setTimeout(r, 10));
+    synth.interrupt();
+    expect(abortedSentences).toContain('One slow.');
+    expect(abortedSentences).toContain('Two prefetched.');
+  });
+
   it('mutes gemini-4-live preset audio in GeminiLiveBridge and streams ONLY cloned TTS audio until drained', async () => {
     const dir = makeTempDir();
     const kbPath = path.join(dir, 'persona.json');

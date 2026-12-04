@@ -3,6 +3,28 @@ import { GoogleGenAI, Modality } from '@google/genai';
 export const DEFAULT_CLONED_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const CLAUSE_SPLIT_MIN_BUFFER = 40;
 const CLAUSE_SPLIT_MIN_PREFIX = 22;
+const MAX_CONCURRENT_TTS_PREFETCH = 3;
+const MAX_GENAI_CLIENT_CACHE = 8;
+
+const cachedGenAiClients = new Map<string, GoogleGenAI>();
+
+function getCachedGenAiClient(apiKey: string, apiVersion: string): GoogleGenAI {
+  const key = `${apiVersion}::${apiKey}`;
+  const existing = cachedGenAiClients.get(key);
+  if (existing) return existing;
+  if (cachedGenAiClients.size >= MAX_GENAI_CLIENT_CACHE) {
+    const oldestKey = cachedGenAiClients.keys().next().value;
+    if (oldestKey !== undefined) {
+      cachedGenAiClients.delete(oldestKey);
+    }
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion },
+  });
+  cachedGenAiClients.set(key, client);
+  return client;
+}
 
 export interface ClonedTtsStreamChunk {
   data: Buffer;
@@ -159,10 +181,7 @@ export function stripWavHeaderAndAlignPcm(
 export async function* createGeminiClonedTtsStream(
   req: ClonedTtsStreamRequest
 ): AsyncIterable<ClonedTtsStreamChunk> {
-  const ai = new GoogleGenAI({
-    apiKey: req.apiKey,
-    httpOptions: { apiVersion: req.apiVersion },
-  });
+  const ai = getCachedGenAiClient(req.apiKey, req.apiVersion);
 
   const stream = await ai.models.generateContentStream({
     model: req.model,
@@ -207,9 +226,21 @@ export interface ClonedTtsTurnSynthesizerOptions {
   streamFactory?: ClonedTtsStreamFactory;
 }
 
+interface PrefetchedSentenceTask {
+  readonly sentence: string;
+  readonly controller: AbortController;
+  readonly chunks: Buffer[];
+  chunkReadIndex: number;
+  started: boolean;
+  done: boolean;
+  error: string | null;
+  waiter: (() => void) | null;
+}
+
 /**
- * Manages sequential sentence-level cloned TTS streaming for a live session with
- * instant AbortController barge-in cancellation and deterministic `turn.complete` ordering.
+ * Manages ordered sentence-level cloned TTS streaming with bounded concurrent prefetching
+ * (eliminating inter-sentence TTFB gaps), instant AbortController barge-in cancellation across
+ * all in-flight streams, and deterministic `turn.complete` ordering.
  */
 export class ClonedTtsTurnSynthesizer {
   private readonly apiKey: string;
@@ -223,9 +254,9 @@ export class ClonedTtsTurnSynthesizer {
   private readonly streamFactory: ClonedTtsStreamFactory;
 
   private generationId = 0;
-  private activeAbortController: AbortController | null = null;
   private textBuffer = '';
-  private sentenceQueue: string[] = [];
+  private taskQueue: PrefetchedSentenceTask[] = [];
+  private inFlightPrefetches = 0;
   private processing = false;
   private liveTurnCompleted = false;
   private emittedFirstAudioThisTurn = false;
@@ -254,9 +285,84 @@ export class ClonedTtsTurnSynthesizer {
   isActive(): boolean {
     return (
       this.processing ||
-      this.sentenceQueue.length > 0 ||
+      this.taskQueue.length > 0 ||
       this.textBuffer.trim().length > 0
     );
+  }
+
+  private enqueueSentences(sentences: string[]): void {
+    if (sentences.length === 0) return;
+    for (const sentence of sentences) {
+      this.taskQueue.push({
+        sentence,
+        controller: new AbortController(),
+        chunks: [],
+        chunkReadIndex: 0,
+        started: false,
+        done: false,
+        error: null,
+        waiter: null,
+      });
+    }
+    this.kickPrefetches(this.generationId);
+    void this.drainQueue(this.generationId);
+  }
+
+  private notifyTask(task: PrefetchedSentenceTask): void {
+    const resolve = task.waiter;
+    if (resolve) {
+      task.waiter = null;
+      resolve();
+    }
+  }
+
+  private kickPrefetches(genId: number): void {
+    if (genId !== this.generationId) return;
+    for (const task of this.taskQueue) {
+      if (this.inFlightPrefetches >= MAX_CONCURRENT_TTS_PREFETCH) break;
+      if (task.started || task.done || task.controller.signal.aborted) continue;
+      task.started = true;
+      this.inFlightPrefetches += 1;
+      void this.runPrefetchTask(task, genId);
+    }
+  }
+
+  private async runPrefetchTask(task: PrefetchedSentenceTask, genId: number): Promise<void> {
+    const framingState: PcmFramingState = { strippedHeader: false, oddByte: null };
+    try {
+      const stream = this.streamFactory({
+        apiKey: this.apiKey,
+        apiVersion: this.apiVersion,
+        model: this.model,
+        voiceId: this.voiceId,
+        text: task.sentence,
+        abortSignal: task.controller.signal,
+      });
+
+      for await (const chunk of stream) {
+        if (genId !== this.generationId || task.controller.signal.aborted) {
+          break;
+        }
+        const aligned = stripWavHeaderAndAlignPcm(chunk.data, framingState);
+        if (aligned.length > 0) {
+          task.chunks.push(aligned);
+          this.notifyTask(task);
+        }
+      }
+    } catch (err) {
+      if (genId === this.generationId && !task.controller.signal.aborted) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = this.apiKey ? rawMsg.split(this.apiKey).join('[REDACTED]') : rawMsg;
+        task.error = safeMsg;
+      }
+    } finally {
+      task.done = true;
+      this.notifyTask(task);
+      if (genId === this.generationId) {
+        this.inFlightPrefetches = Math.max(0, this.inFlightPrefetches - 1);
+        this.kickPrefetches(genId);
+      }
+    }
   }
 
   pushTextDelta(delta: string): void {
@@ -266,20 +372,21 @@ export class ClonedTtsTurnSynthesizer {
     const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, false);
     this.textBuffer = remainder;
     if (sentences.length > 0) {
-      this.sentenceQueue.push(...sentences);
-      void this.drainQueue(this.generationId);
+      this.enqueueSentences(sentences);
     }
   }
 
   markLiveTurnComplete(): void {
     const { sentences, remainder } = extractSpeakableChunks(this.textBuffer, true);
     this.textBuffer = remainder;
-    if (sentences.length > 0) {
-      this.sentenceQueue.push(...sentences);
-    }
     this.liveTurnCompleted = true;
 
-    if (!this.processing && this.sentenceQueue.length === 0) {
+    if (sentences.length > 0) {
+      this.enqueueSentences(sentences);
+      return;
+    }
+
+    if (!this.processing && this.taskQueue.length === 0) {
       this.finishDrainedTurn(this.generationId);
       return;
     }
@@ -289,12 +396,15 @@ export class ClonedTtsTurnSynthesizer {
 
   interrupt(): void {
     this.generationId += 1;
-    if (this.activeAbortController) {
-      this.activeAbortController.abort();
-      this.activeAbortController = null;
+    const tasks = this.taskQueue;
+    this.taskQueue = [];
+    for (const task of tasks) {
+      task.controller.abort();
+      task.done = true;
+      this.notifyTask(task);
     }
+    this.inFlightPrefetches = 0;
     this.textBuffer = '';
-    this.sentenceQueue = [];
     this.processing = false;
     this.liveTurnCompleted = false;
     this.emittedFirstAudioThisTurn = false;
@@ -318,27 +428,15 @@ export class ClonedTtsTurnSynthesizer {
     this.processing = true;
 
     try {
-      while (genId === this.generationId && this.sentenceQueue.length > 0) {
-        const sentence = this.sentenceQueue.shift()!;
-        const controller = new AbortController();
-        this.activeAbortController = controller;
-        const framingState: PcmFramingState = { strippedHeader: false, oddByte: null };
+      while (genId === this.generationId && this.taskQueue.length > 0) {
+        this.kickPrefetches(genId);
+        const task = this.taskQueue[0]!;
 
-        try {
-          const stream = this.streamFactory({
-            apiKey: this.apiKey,
-            apiVersion: this.apiVersion,
-            model: this.model,
-            voiceId: this.voiceId,
-            text: sentence,
-            abortSignal: controller.signal,
-          });
-
-          for await (const chunk of stream) {
-            if (genId !== this.generationId || controller.signal.aborted) {
-              break;
-            }
-            const aligned = stripWavHeaderAndAlignPcm(chunk.data, framingState);
+        while (genId === this.generationId) {
+          if (task.chunkReadIndex < task.chunks.length) {
+            const aligned = task.chunks[task.chunkReadIndex]!;
+            task.chunks[task.chunkReadIndex] = Buffer.alloc(0);
+            task.chunkReadIndex += 1;
             if (aligned.length > 0) {
               if (!this.emittedFirstAudioThisTurn) {
                 this.emittedFirstAudioThisTurn = true;
@@ -347,27 +445,38 @@ export class ClonedTtsTurnSynthesizer {
               this.emittedAnyAudioThisTurn = true;
               this.onAudioPcm(aligned);
             }
+            continue;
           }
-        } catch (err) {
-          if (genId !== this.generationId || controller.signal.aborted) {
-            return;
+
+          if (task.done || task.controller.signal.aborted) {
+            break;
           }
-          const rawMsg = err instanceof Error ? err.message : String(err);
-          const safeMsg = this.apiKey ? rawMsg.split(this.apiKey).join('[REDACTED]') : rawMsg;
-          console.warn(`[neon-live-avatar] Cloned TTS stream warning (${this.model}): ${safeMsg}`);
-          if (!this.emittedAnyAudioThisTurn && this.sentenceQueue.length === 0) {
-            this.onError?.(safeMsg);
-          }
-        } finally {
-          if (this.activeAbortController === controller) {
-            this.activeAbortController = null;
+
+          await new Promise<void>((resolve) => {
+            task.waiter = resolve;
+          });
+        }
+
+        if (genId !== this.generationId) {
+          return;
+        }
+
+        // Remove the drained head task before checking remaining queue length
+        if (this.taskQueue[0] === task) {
+          this.taskQueue.shift();
+        }
+
+        if (task.error) {
+          console.warn(`[neon-live-avatar] Cloned TTS stream warning (${this.model}): ${task.error}`);
+          if (!this.emittedAnyAudioThisTurn && this.taskQueue.length === 0) {
+            this.onError?.(task.error);
           }
         }
       }
     } finally {
       if (genId === this.generationId) {
         this.processing = false;
-        if (this.sentenceQueue.length > 0) {
+        if (this.taskQueue.length > 0) {
           void this.drainQueue(genId);
         } else if (this.liveTurnCompleted) {
           this.finishDrainedTurn(genId);
