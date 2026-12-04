@@ -55,6 +55,7 @@ import {
   resolveServerSessionState,
   sanitizePresetVoiceId,
   shouldAutoGreetOnStart,
+  shouldFallbackAnamToLocalWebgl,
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
@@ -601,18 +602,31 @@ export function App() {
               return true;
             })
             .catch((err: unknown) => {
-              anamFailed = true;
-              pendingPromptRef.current = null;
               pendingAnamPcmRef.current = [];
               pendingAnamTurnCompleteRef.current = false;
               if (startEpoch !== sessionStartEpochRef.current) return false;
+              const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
+              const message =
+                err instanceof Error ? err.message : 'Unable to connect Anam.ai WebRTC avatar.';
+
+              // Graceful fallback to Local WebGL2 + cloned voice when Anam hits its daily/plan cap
+              if (shouldFallbackAnamToLocalWebgl(code, message)) {
+                activeSessionEngineRef.current = 'local-webgl';
+                setSelectedAvatarEngine('local-webgl');
+                setAnamConnectionState('idle');
+                setAnamStatusDetail(null);
+                engine.setSpeakerMuted(false);
+                engine.setEchoTailMs(220);
+                trackNeonEvent('anam_fallback_local_webgl', code);
+                return true;
+              }
+
+              anamFailed = true;
+              pendingPromptRef.current = null;
               wsRef.current?.disconnect(true);
               wsRef.current = null;
               engine.setSpeakerMuted(false);
               engine.stopMicrophone();
-              const code = err instanceof ApiRequestError ? err.code : 'ANAM_CONNECT_ERROR';
-              const message =
-                err instanceof Error ? err.message : 'Unable to connect Anam.ai WebRTC avatar.';
               setErrorBanner({ code, message });
               setSessionActive(false);
               setSessionState('idle');

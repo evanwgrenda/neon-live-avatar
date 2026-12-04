@@ -114,10 +114,24 @@ export interface EngineCapabilitiesMap {
 /* REST API Contracts (/api/*)                                                */
 /* -------------------------------------------------------------------------- */
 
+export interface SpendGuardSnapshot {
+  dateUtc: string;
+  killSwitchEnabled: boolean;
+  totalSessionsToday: number;
+  dailySessionCap: number;
+  anamTokensToday: number;
+  dailyAnamSessionCap: number;
+  dailyPerIpSessionCap: number;
+  maxSessionDurationSec: number;
+  sessionIdleTimeoutSec: number;
+  firestoreBacked: boolean;
+}
+
 export interface HealthResponse {
   ok: boolean;
   publicVisitorMode: boolean;
   geminiConfigured: boolean;
+  spendGuard?: SpendGuardSnapshot;
   model: string;
   avatarEngine: AvatarEngine;
   engines: EngineCapabilitiesMap;

@@ -13,6 +13,7 @@ import {
   resolveServerSessionState,
   sanitizePresetVoiceId,
   shouldAutoGreetOnStart,
+  shouldFallbackAnamToLocalWebgl,
   shouldRenderVoiceRecordPage,
   shouldShowErrorBanner,
   shouldTrackServerInterrupt,
@@ -270,5 +271,20 @@ describe('sessionUiState helpers (transcript, interrupt telemetry, error banner,
       list = upsertTranscriptItem(list, 'assistant', delta, idx === 5, nextMeta);
     }
     expect(list[0]?.text).toBe("Hey, I'm Evan!");
+
+    // Spend guard fatal error codes & graceful Local WebGL2 fallback on Anam usage limits
+    expect(isFatalSessionErrorCode('KILL_SWITCH_ACTIVE')).toBe(true);
+    expect(isFatalSessionErrorCode('DAILY_SESSION_CAP_REACHED')).toBe(true);
+    expect(isFatalSessionErrorCode('SESSION_IDLE_TIMEOUT')).toBe(true);
+    expect(isFatalSessionErrorCode('SESSION_DURATION_LIMIT')).toBe(true);
+    expect(shouldFallbackAnamToLocalWebgl('ANAM_DAILY_CAP_REACHED', 'Daily cap')).toBe(true);
+    expect(
+      shouldFallbackAnamToLocalWebgl(
+        'ANAM_CONNECT_ERROR',
+        'Usage limit reached, please upgrade your plan',
+      ),
+    ).toBe(true);
+    expect(shouldFallbackAnamToLocalWebgl('KILL_SWITCH_ACTIVE', 'Paused')).toBe(false);
+    expect(shouldFallbackAnamToLocalWebgl('DAILY_SESSION_CAP_REACHED', 'Cap reached')).toBe(false);
   });
 });

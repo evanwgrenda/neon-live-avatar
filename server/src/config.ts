@@ -64,6 +64,12 @@ export const FALLBACK_HEADSHOT_PATH = path.join(
 );
 export const DEFAULT_MAX_CONCURRENT_SESSIONS = 10;
 export const DEFAULT_ANAM_TOKEN_RATE_LIMIT_PER_MIN = 12;
+export const DEFAULT_VISITOR_ANAM_TOKEN_RATE_LIMIT_PER_MIN = 3;
+export const DEFAULT_VISITOR_DAILY_SESSION_CAP = 50;
+export const DEFAULT_VISITOR_DAILY_ANAM_SESSION_CAP = 30;
+export const DEFAULT_VISITOR_DAILY_PER_IP_SESSION_CAP = 5;
+export const DEFAULT_VISITOR_MAX_SESSION_DURATION_SEC = 180;
+export const DEFAULT_VISITOR_SESSION_IDLE_TIMEOUT_SEC = 45;
 
 /**
  * Curated set of expressive native Gemini Live voices.
@@ -113,6 +119,13 @@ export interface ServerConfig {
   publicVisitorMode: boolean;
   maxConcurrentSessions: number;
   anamTokenRateLimitPerMin: number;
+  dailySessionCap: number;
+  dailyAnamSessionCap: number;
+  dailyPerIpSessionCap: number;
+  maxSessionDurationSec: number;
+  sessionIdleTimeoutSec: number;
+  killSwitchEnabled: boolean;
+  spendGuardFirestoreEnabled: boolean;
   geminiApiKey: string;
   gcpProjectId: string;
   gcpLocation: string;
@@ -225,7 +238,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const googleLiveAvatarUseVertex = parseBooleanFlag(env.GOOGLE_LIVE_AVATAR_USE_VERTEX, true);
   const publicVisitorMode = parseBooleanFlag(env.PUBLIC_VISITOR_MODE, false);
 
-  const parsedMaxSessions = Number.parseInt(env.MAX_CONCURRENT_SESSIONS ?? '', 10);
+  const parseNonNegativeInt = (raw: string | undefined, fallback: number): number => {
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  };
+
+  const parsedMaxSessions = Number.parseInt(
+    env.MAX_CONCURRENT_SESSIONS ?? env.MAX_ACTIVE_SESSIONS ?? '',
+    10
+  );
   const maxConcurrentSessions =
     Number.isFinite(parsedMaxSessions) && parsedMaxSessions > 0
       ? parsedMaxSessions
@@ -235,7 +257,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const anamTokenRateLimitPerMin =
     Number.isFinite(parsedRateLimit) && parsedRateLimit > 0
       ? parsedRateLimit
-      : DEFAULT_ANAM_TOKEN_RATE_LIMIT_PER_MIN;
+      : publicVisitorMode
+        ? DEFAULT_VISITOR_ANAM_TOKEN_RATE_LIMIT_PER_MIN
+        : DEFAULT_ANAM_TOKEN_RATE_LIMIT_PER_MIN;
+
+  const dailySessionCap = parseNonNegativeInt(
+    env.DAILY_SESSION_CAP,
+    publicVisitorMode ? DEFAULT_VISITOR_DAILY_SESSION_CAP : 0
+  );
+  const dailyAnamSessionCap = parseNonNegativeInt(
+    env.DAILY_ANAM_SESSION_CAP,
+    publicVisitorMode ? DEFAULT_VISITOR_DAILY_ANAM_SESSION_CAP : 0
+  );
+  const dailyPerIpSessionCap = parseNonNegativeInt(
+    env.DAILY_PER_IP_SESSION_CAP,
+    publicVisitorMode ? DEFAULT_VISITOR_DAILY_PER_IP_SESSION_CAP : 0
+  );
+  const maxSessionDurationSec = parseNonNegativeInt(
+    env.MAX_SESSION_DURATION_SEC,
+    publicVisitorMode ? DEFAULT_VISITOR_MAX_SESSION_DURATION_SEC : 0
+  );
+  const sessionIdleTimeoutSec = parseNonNegativeInt(
+    env.SESSION_IDLE_TIMEOUT_SEC,
+    publicVisitorMode ? DEFAULT_VISITOR_SESSION_IDLE_TIMEOUT_SEC : 0
+  );
+  const killSwitchEnabled = parseBooleanFlag(env.LIVE_AVATAR_KILL_SWITCH, false);
+  const spendGuardFirestoreEnabled = parseBooleanFlag(
+    env.SPEND_GUARD_FIRESTORE_ENABLED,
+    publicVisitorMode && Boolean(env.K_SERVICE)
+  );
 
   const defaultHost =
     env.K_SERVICE || env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1';
@@ -265,6 +315,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     publicVisitorMode,
     maxConcurrentSessions,
     anamTokenRateLimitPerMin,
+    dailySessionCap,
+    dailyAnamSessionCap,
+    dailyPerIpSessionCap,
+    maxSessionDurationSec,
+    sessionIdleTimeoutSec,
+    killSwitchEnabled,
+    spendGuardFirestoreEnabled,
     geminiApiKey: (env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? '').trim(),
     gcpProjectId: env.GCP_PROJECT_ID?.trim() || DEFAULT_GCP_PROJECT_ID,
     gcpLocation: env.GCP_LOCATION?.trim() || DEFAULT_GCP_LOCATION,

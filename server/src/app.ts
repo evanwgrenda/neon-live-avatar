@@ -44,6 +44,7 @@ import {
   type GcsHydrationSummary,
 } from './gcsAssetLoader.js';
 import {
+  computePcm16Rms,
   GeminiLiveBridge,
   type LiveSessionFactory,
 } from './geminiLiveBridge.js';
@@ -60,6 +61,7 @@ import {
   type ApiKeySource,
   type SecretFetcher,
 } from './secretManager.js';
+import { DailySpendGuard } from './spendGuard.js';
 import {
   enrollReplicatedVoice,
   type EnrollReplicatedVoiceFn,
@@ -80,6 +82,9 @@ export interface CreateAvatarServerOptions {
   anamFetchFn?: FetchLike;
   gcsFetchFn?: FetchLike;
   gcsTokenProvider?: AccessTokenProvider;
+  spendGuard?: DailySpendGuard;
+  spendGuardFetchFn?: typeof fetch;
+  spendGuardTokenProvider?: AccessTokenProvider;
   enrollVoiceFn?: EnrollReplicatedVoiceFn;
   testVoiceSampleFn?: RunVoiceTestSampleFn;
 }
@@ -260,6 +265,20 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   let apiKeySource: ApiKeySource = config.geminiApiKey ? 'env' : 'none';
   let gcsHydrationSummary: GcsHydrationSummary = { downloaded: [], skipped: [], failed: [] };
   const anamRateLimiter = new SlidingWindowRateLimiter(config.anamTokenRateLimitPerMin, 60_000);
+  const spendGuard =
+    options.spendGuard ??
+    new DailySpendGuard({
+      gcpProjectId: config.gcpProjectId,
+      firestoreEnabled: config.spendGuardFirestoreEnabled,
+      killSwitchEnabled: config.killSwitchEnabled,
+      dailySessionCap: config.dailySessionCap,
+      dailyAnamSessionCap: config.dailyAnamSessionCap,
+      dailyPerIpSessionCap: config.dailyPerIpSessionCap,
+      maxSessionDurationSec: config.maxSessionDurationSec,
+      sessionIdleTimeoutSec: config.sessionIdleTimeoutSec,
+      fetchFn: options.spendGuardFetchFn,
+      tokenProvider: options.spendGuardTokenProvider,
+    });
   const activeBridges = new Set<GeminiLiveBridge>();
   const knowledgeStore =
     options.knowledgeStore ??
@@ -403,6 +422,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       ok: true,
       publicVisitorMode: config.publicVisitorMode,
       geminiConfigured: Boolean(config.geminiApiKey),
+      spendGuard: spendGuard.getSnapshot(),
       model: config.geminiLiveModel,
       avatarEngine: config.defaultAvatarEngine,
       engines,
@@ -508,6 +528,12 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         'RATE_LIMITED',
         'Too many avatar session requests — please wait a moment and try again.'
       );
+      return;
+    }
+
+    const spendDecision = await spendGuard.checkAndConsumeAnamToken(clientIp);
+    if (!spendDecision.allowed) {
+      sendApiError(res, spendDecision.statusCode, spendDecision.code, spendDecision.message);
       return;
     }
 
@@ -854,8 +880,34 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
 
-  wss.on('connection', (ws) => {
+  const extractWsClientIp = (req: http.IncomingMessage): string => {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0]?.trim() || 'unknown';
+    }
+    if (Array.isArray(forwarded) && forwarded[0]) {
+      return forwarded[0].split(',')[0]?.trim() || 'unknown';
+    }
+    return req.socket.remoteAddress || 'unknown';
+  };
+
+  wss.on('connection', (ws, req) => {
+    const clientIp = extractWsClientIp(req);
     let bridge: GeminiLiveBridge | null = null;
+    let durationTimer: ReturnType<typeof setTimeout> | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let socketClosed = false;
+
+    const clearSessionTimers = (): void => {
+      if (durationTimer) {
+        clearTimeout(durationTimer);
+        durationTimer = null;
+      }
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
 
     const sendJson = (message: ServerMessage): void => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -863,7 +915,58 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
       }
     };
 
+    const terminateForLimit = (code: string, message: string): void => {
+      clearSessionTimers();
+      if (bridge) {
+        activeBridges.delete(bridge);
+        bridge.stop();
+        bridge = null;
+      }
+      sendJson({ type: 'state', state: 'error' });
+      sendJson({ type: 'error', code, message });
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(1000, code);
+      }
+    };
+
+    const resetIdleTimer = (): void => {
+      if (config.sessionIdleTimeoutSec <= 0 || !bridge || socketClosed) return;
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+      }
+      idleTimer = setTimeout(() => {
+        terminateForLimit(
+          'SESSION_IDLE_TIMEOUT',
+          `Paused after ${config.sessionIdleTimeoutSec} seconds of silence to preserve live streaming capacity — click Start Conversation whenever you are ready!`
+        );
+      }, config.sessionIdleTimeoutSec * 1000);
+    };
+
+    const startSessionTimers = (): void => {
+      clearSessionTimers();
+      if (config.maxSessionDurationSec > 0) {
+        const mins = Math.max(1, Math.round(config.maxSessionDurationSec / 60));
+        durationTimer = setTimeout(() => {
+          terminateForLimit(
+            'SESSION_DURATION_LIMIT',
+            `Your ${mins}-minute live demo session wrapped up — click Start Conversation anytime to chat again!`
+          );
+        }, config.maxSessionDurationSec * 1000);
+      }
+      resetIdleTimer();
+    };
+
+    const sendJsonTracked = (message: ServerMessage): void => {
+      if (message.type === 'transcript.input' || message.type === 'transcript.output') {
+        resetIdleTimer();
+      }
+      sendJson(message);
+    };
+
     const sendAudioPcm = (pcm24kBuffer: Buffer): void => {
+      if (pcm24kBuffer.length > 0) {
+        resetIdleTimer();
+      }
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(pcm24kBuffer, { binary: true });
       }
@@ -874,7 +977,11 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     ws.on('message', (data: RawData, isBinary: boolean) => {
       if (isBinary) {
         if (bridge) {
-          bridge.sendAudioPcm(rawDataToBuffer(data));
+          const pcmBuf = rawDataToBuffer(data);
+          if (config.sessionIdleTimeoutSec > 0 && computePcm16Rms(pcmBuf) >= 0.012) {
+            resetIdleTimer();
+          }
+          bridge.sendAudioPcm(pcmBuf);
         }
         return;
       }
@@ -902,50 +1009,68 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
 
       switch (parsed.type) {
         case 'session.start': {
+          clearSessionTimers();
           if (bridge) {
             activeBridges.delete(bridge);
             bridge.stop();
             bridge = null;
           }
-          if (activeBridges.size >= config.maxConcurrentSessions) {
-            sendJson({ type: 'state', state: 'error' });
-            sendJson({
-              type: 'error',
-              code: 'MAX_SESSIONS_REACHED',
-              message:
-                'Evan’s live avatar is currently busy with other visitors — please try again in a moment.',
-            });
-            return;
-          }
-          const voiceState = resolveVoiceConfig(config, mediaStore);
-          const effectiveStartConfig: SessionStartConfig | undefined = config.publicVisitorMode
-            ? {
-                avatarEngine: config.defaultAvatarEngine,
-                thinkingLevel: config.thinkingLevel,
-                useVoiceSample: voiceState.voiceReplicationReady,
-                googleAvatarMode: config.googleLiveAvatarMode,
-                googleAvatarName: config.googleLiveAvatarName,
-                ...(typeof parsed.config?.autoGreet === 'boolean'
-                  ? { autoGreet: parsed.config.autoGreet }
-                  : {}),
-              }
-            : parsed.config;
+          const startCfg = parsed.config;
+          void (async () => {
+            const spendDecision = await spendGuard.checkAndConsumeLiveSession(clientIp);
+            if (socketClosed || ws.readyState !== WebSocket.OPEN) return;
+            if (!spendDecision.allowed) {
+              sendJson({ type: 'state', state: 'error' });
+              sendJson({
+                type: 'error',
+                code: spendDecision.code,
+                message: spendDecision.message,
+              });
+              return;
+            }
+            if (activeBridges.size >= config.maxConcurrentSessions) {
+              sendJson({ type: 'state', state: 'error' });
+              sendJson({
+                type: 'error',
+                code: 'MAX_SESSIONS_REACHED',
+                message:
+                  'Evan’s live avatar is currently busy with other visitors — please try again in a moment.',
+              });
+              return;
+            }
+            const voiceState = resolveVoiceConfig(config, mediaStore);
+            const effectiveStartConfig: SessionStartConfig | undefined = config.publicVisitorMode
+              ? {
+                  avatarEngine: config.defaultAvatarEngine,
+                  thinkingLevel: config.thinkingLevel,
+                  useVoiceSample: voiceState.voiceReplicationReady,
+                  googleAvatarMode: config.googleLiveAvatarMode,
+                  googleAvatarName: config.googleLiveAvatarName,
+                  ...(typeof startCfg?.autoGreet === 'boolean'
+                    ? { autoGreet: startCfg.autoGreet }
+                    : {}),
+                }
+              : startCfg;
 
-          bridge = new GeminiLiveBridge({
-            config,
-            knowledgeStore,
-            mediaStore,
-            sink: { sendJson, sendAudioPcm },
-            sessionFactory: options.sessionFactory,
-            clonedTtsStreamFactory: options.clonedTtsStreamFactory,
-            secretCache,
-            secretFetcher: options.secretFetcher,
-          });
-          activeBridges.add(bridge);
-          void bridge.start(effectiveStartConfig);
+            const nextBridge = new GeminiLiveBridge({
+              config,
+              knowledgeStore,
+              mediaStore,
+              sink: { sendJson: sendJsonTracked, sendAudioPcm },
+              sessionFactory: options.sessionFactory,
+              clonedTtsStreamFactory: options.clonedTtsStreamFactory,
+              secretCache,
+              secretFetcher: options.secretFetcher,
+            });
+            bridge = nextBridge;
+            activeBridges.add(nextBridge);
+            startSessionTimers();
+            void nextBridge.start(effectiveStartConfig);
+          })();
           break;
         }
         case 'session.stop': {
+          clearSessionTimers();
           if (bridge) {
             activeBridges.delete(bridge);
             bridge.stop();
@@ -956,6 +1081,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
           break;
         }
         case 'client.interrupt': {
+          resetIdleTimer();
           if (bridge) {
             bridge.interrupt();
           }
@@ -978,6 +1104,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
             });
             return;
           }
+          resetIdleTimer();
           bridge.sendTextTurn(parsed.text);
           break;
         }
@@ -992,6 +1119,8 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
     });
 
     const cleanup = (): void => {
+      socketClosed = true;
+      clearSessionTimers();
       if (bridge) {
         activeBridges.delete(bridge);
         bridge.stop();
@@ -1016,6 +1145,7 @@ export function createAvatarServer(options: CreateAvatarServerOptions = {}): Ava
         tokenProvider: options.gcsTokenProvider,
         fetchFn: options.gcsFetchFn,
       }),
+      spendGuard.syncFromFirestore(true),
     ]);
     apiKeySource = hydrated.source;
     gcsHydrationSummary = gcsSummary;

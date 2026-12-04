@@ -13,7 +13,8 @@ export type NeonTelemetryEvent =
   | 'switch_avatar_engine'
   | 'record_voice_sample'
   | 'record_consent_clip'
-  | 'suggestion_click';
+  | 'suggestion_click'
+  | 'anam_fallback_local_webgl';
 
 export function trackNeonEvent(event: NeonTelemetryEvent, label?: string): void {
   try {

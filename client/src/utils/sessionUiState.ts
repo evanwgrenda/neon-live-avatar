@@ -321,8 +321,36 @@ const FATAL_SESSION_ERROR_CODES = new Set([
   'AVATAR_NOT_FOUND',
   'AVATAR_PREP_FAILED',
   'GEMINI_DISCONNECTED',
+  'KILL_SWITCH_ACTIVE',
+  'DAILY_SESSION_CAP_REACHED',
+  'IP_DAILY_CAP_REACHED',
+  'MAX_SESSIONS_REACHED',
+  'SESSION_DURATION_LIMIT',
+  'SESSION_IDLE_TIMEOUT',
 ]);
 
 export function isFatalSessionErrorCode(code: string): boolean {
   return FATAL_SESSION_ERROR_CODES.has(code);
+}
+
+/**
+ * Returns true when an Anam WebRTC connection error is due to Anam's daily/plan usage cap
+ * rather than a global session block — allowing seamless automatic fallback to Local WebGL2
+ * with Evan's real cloned voice so visitors never hit a dead end.
+ */
+export function shouldFallbackAnamToLocalWebgl(code: string, message: string): boolean {
+  if (code === 'ANAM_DAILY_CAP_REACHED') {
+    return true;
+  }
+  if (
+    code === 'KILL_SWITCH_ACTIVE' ||
+    code === 'DAILY_SESSION_CAP_REACHED' ||
+    code === 'IP_DAILY_CAP_REACHED' ||
+    code === 'RATE_LIMITED'
+  ) {
+    return false;
+  }
+  return /usage limit|quota|limit reached|upgrade your plan|429|too many requests|capacity/i.test(
+    message,
+  );
 }
